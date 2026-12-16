@@ -6,13 +6,17 @@
 BIN   := bin/chatterbox
 FRAME := bin/chatterbox-frame
 
-.PHONY: build frame clean
+.PHONY: build frame kmsprobe clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
 
 frame:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o $(FRAME) ./cmd/chatterbox
+
+# Phase 0 验证工具:探测 DRM 显示输出并采样 vblank(见 docs/capture-plan.md)
+kmsprobe:
+	go build -o bin/kmsprobe ./cmd/kmsprobe
 
 clean:
 	rm -rf bin
