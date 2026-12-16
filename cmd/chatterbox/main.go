@@ -1,8 +1,8 @@
 //go:build linux && (amd64 || arm64)
 
 // Command chatterbox 是话痨的主程序(MVP 语音对话环):
-// 麦克风 → 能量门限 VAD → Qwen3-Omni 转写(ASR) → 文本 + 当前画面 PNG 对话 →
-// 回复文本 → 本地 MeloTTS → PipeWire 播放。
+// 麦克风 → 能量门限 VAD → 本地 Paraformer 转写(ASR) → 文本 + 当前画面 PNG
+// 对话(qwen4)→ 回复文本 → 本地 MeloTTS → PipeWire 播放。
 //
 // 典型用法(Steam Frame 上,先装好 helper):
 //
@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"chatterbox/internal/app"
+	"chatterbox/internal/asr"
 	"chatterbox/internal/capture"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/pipe"
@@ -33,10 +34,15 @@ func main() {
 	once := flag.Bool("once", false, "处理完第一句语音就退出(验证用)")
 	noUI := flag.Bool("no-ui", false, "不开对话显示窗口(默认有 DISPLAY 时开窗口显示 ASR/回复)")
 
-	omniBase := flag.String("omni-base", omni.DefaultBaseURL, "Qwen3-Omni(Ollama)地址")
-	omniModel := flag.String("omni-model", omni.DefaultModel, "Qwen3-Omni 模型")
+	omniBase := flag.String("omni-base", omni.DefaultBaseURL, "Ollama 地址")
+	omniModel := flag.String("omni-model", omni.DefaultModel, "多模态模型(qwen4)")
 	omniThink := flag.Bool("omni-think", false, "开启 thinking(慢,默认关)")
 	omniMaxTok := flag.Int("omni-max-tokens", 0, "回复 token 上限(num_predict;0 = 用默认 200)")
+
+	asrDef := asr.DefaultConfig()
+	asrLib := flag.String("asr-lib", asrDef.LibPath, "ASR 的 onnxruntime 动态库路径")
+	asrModelDir := flag.String("asr-model-dir", asrDef.ModelDir, "paraformer_weights 目录")
+	asrThreads := flag.Int("asr-threads", 0, "ASR ONNX 线程数(0 = 默认)")
 
 	ttsDef := tts.DefaultConfig()
 	ttsLib := flag.String("tts-lib", ttsDef.LibPath, "onnxruntime 动态库路径")
@@ -56,7 +62,12 @@ func main() {
 		Capture:  capture.Config{MaxWidth: *maxW, Flip180: *flip},
 		Eye:      *eye,
 		NoScreen: *noScreen,
-		Omni:     omni.Config{BaseURL: *omniBase, Model: *omniModel, Think: *omniThink, MaxTokens: *omniMaxTok},
+		ASR: asr.Config{
+			LibPath:    *asrLib,
+			ModelDir:   *asrModelDir,
+			NumThreads: *asrThreads,
+		},
+		Omni: omni.Config{BaseURL: *omniBase, Model: *omniModel, Think: *omniThink, MaxTokens: *omniMaxTok},
 		TTS: tts.Config{
 			LibPath:    *ttsLib,
 			ModelDir:   *ttsModelDir,

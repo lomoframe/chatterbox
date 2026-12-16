@@ -8,7 +8,7 @@
 
 - 有自己的 3D 角色形象(glTF 模型),在 VR 空间里陪伴用户;
 - **常开语音交互**(VAD 自动断句),能实时"看着"当前画面,围绕它聊游戏攻略、系统操作;
-- 画面理解与语音识别/合成统一到内网 **Qwen3-Omni** 一个服务(全模态,待部署);
+- 画面理解(文本+画面帧)走内网多模态模型 **qwen4**(Ollama,待部署);语音识别与合成都在本地:**Paraformer ASR** + **MeloTTS**(均经 go-speech Go+ONNX 实现);
 - 产品形态是**伴随应用**:与其他 app(游戏、系统界面)并行运行;
 - 取画面采用**面板级(KMS scanout)捕获**:拿到的是用户真正看到的一切(游戏、passthrough、overlay、dashboard 全都包含),机制已由 framecorder 在 Frame 真机验证;本项目**自行实现**该机制(见「取画面机制研究」);
 - 后续(Phase 2+)具备有限操作权限:游戏内文字输入、游戏启动/关闭、窗口大小位置调整等。
@@ -26,29 +26,30 @@
 | 交互方式 | 语音为主;**常开 + VAD 自动断句**(非按键触发) |
 | 画面来源 | VR 渲染画面;覆盖三类场景:本机原生游戏、PC 串流游戏、系统日常操作 |
 | 取画面机制 | 自行实现 KMS scanout 捕获;机制学习自 [framecorder](https://github.com/coah80/framecorder),**不引入其代码/依赖** |
-| 视觉后端 | **与语音统一为内网 Qwen3-Omni 一个服务**(全模态:画面帧+音频输入,文本/语音输出) |
-| 语音链路 | ASR 走 Qwen3-Omni(音频 WAV 塞 `images` 字段);**TTS 用本地 MeloTTS**(Go+ONNX purego,参考 go-speech);麦克风采集/播放走 SteamOS PipeWire loopback |
+| 视觉后端 | **内网多模态模型 qwen4**(Ollama `qwen4:latest`,文本+画面帧→文本;**完全放弃 Qwen3-Omni**) |
+| 语音链路 | **ASR 本地 Paraformer**(go-speech,16k 单声道 PCM,~0.1s/句);**TTS 本地 MeloTTS**(go-speech);麦克风采集/播放走 SteamOS PipeWire loopback |
 | 操作权限 | Phase 2+,**MVP 不含**;方向:游戏内文字输入、游戏启动/关闭、窗口大小位置调整 |
 | MVP 边界 | 语音 + 视觉先行;**形象模块暂缓**(显示方式未定,晚点推进) |
 | 隐私约束 | AI 链路全走内网,不依赖外网 API;画面不出内网 |
 
 ## 内网 AI 服务接入(2026-12-17 实测)
 
-- **Qwen3-Omni**:Mac 上的 Ollama(`http://192.168.1.39:11434`),模型 `ninjasatwork/qwen3-omni-abliterated:30b`(Q4_K_M,capabilities: vision / audio / tools / thinking);OpenAI 兼容接口 `/v1/chat/completions`,图片走 `image_url` 的 data URL。
-- 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;**关闭 thinking(`think: false`)单轮约 2.4s**(prompt_eval 1090 tokens 含图片 ~1.6s + eval 63 tokens ~0.7s),质量仍可用 → `internal/omni` 默认关 thinking;开 thinking 时约 30s(出 ~1000–1600 tokens)。
-- 已实现:`internal/omni`(Ollama `/api/chat` 客户端,支持 think 开关/图片/耗时统计)+ `cmd/omniprobe`。
-- **音频输入(ASR)可行**(2026-12-17 实测):WAV base64 塞进 `/api/chat` 的 `message.images`(与图片同字段,Ollama 按内容识别;也可走兼容层 `/v1/audio/transcriptions`)。macOS `say` 合成的 16k 单声道 WAV 被正确转写,简洁提示词 ~0.9s;但提示词含糊时模型会退化成冗长自言自语(28.9s/2498 eval tokens),提示词要直白简短。
-- **TTS**:Ollama `/v1/audio/speech` 对本模型返回 400 `does not support speech` → 已改用**本地 MeloTTS**(见下)。
-- **本地 TTS(已定,2026-12-17)**:参考 GetcharZp/go-speech 的 MeloTTS 引擎(Go + ONNX,onnxruntime 由 purego 运行时加载、无需 cgo,支持中英混合)。已实现 `internal/tts` + `cmd/ttsprobe`。部署:`~/.local/lib/chatterbox/onnxruntime_arm64.so`(须 ORT 1.23.x——HF 仓里那份 arm64 是 1.22 不兼容,用 onnxruntime 官方 release v1.23.2 linux-aarch64)、`~/.local/share/chatterbox/melo_weights/`(model.onnx / tokens.txt / lexicon.txt,HF getcharzp/go-speech)。实测:主机 RTF 0.16(加载 1.1s);Frame 加载 ~2s、RTF≈0.7(合成 2.9s 语音约 2s);输出经 qwen3-omni 转写回原句;播放走 `internal/pipe`。
-- 另有 `qwen4:latest`(mlx)可用。
+- **对话/视觉模型:qwen4:latest**(已定,2026-12-17):Mac 上的 Ollama(`http://192.168.1.39:11434`),`qwen4:latest`(mlx runner,qwen4_moe 56.8B,nvfp4;capabilities: completion / vision / tools / thinking)。热态单轮带图 ~0.6–1.0s,回答质量好、不复读。
+  - **该模型 `/api/show` 的 template 也只有 `{{ .Prompt }}`(缺 ChatML 模板)**,`/api/chat` 多轮会失效(复读上一条回复) → `internal/omni` 自己拼 ChatML(`<|im_start|>role\n...<|im_end|>\n`,末尾 `<|im_start|>assistant\n`)走 `/api/generate`,图片放 `images` 字段;`think:false` 默认关;`cleanReply` 清理偶发漏出的 `</think>` 段。
+  - 已实现:`internal/omni` + `cmd/omniprobe`。
+- **Qwen3-Omni 已完全放弃**(2026-12-17):其 ASR 走模型很慢(~0.5–0.7s/句)、有概率泄漏思考内容或复读用户原话/提示词;ASR 改为本地 Paraformer,对话换 qwen4。
+- **本地 ASR(已定,2026-12-17)**:go-speech 的 **Paraformer** 引擎(Go + ONNX purego,16k 单声道 S16LE 输入,中英混合)。已实现 `internal/asr` + `cmd/asrprobe`。部署:`~/.local/share/chatterbox/paraformer_weights/`(ModelScope/HF getcharzp/go-speech 的 paraformer_weights:`model.int8.onnx` 243MB、`tokens.txt`、`am.mvn`;可选标点模型 `punctuation_model.onnx` 294MB + `punctuation_tokens.json`,存在就自动加载)。实测主机:加载 ~0.6s,识别 1.8s 语音 ~74ms,往返准确(偶有同音字错,如“光剑→关键”)。onnxruntime 与 TTS 共用 `~/.local/lib/chatterbox/onnxruntime_<GOARCH>.so`。
+- **TTS**:Ollama `/v1/audio/speech` 对旧模型返回 400 → **本地 MeloTTS**(见下)。
+- **本地 TTS(已定,2026-12-17)**:参考 GetcharZp/go-speech 的 MeloTTS 引擎(Go + ONNX,onnxruntime 由 purego 运行时加载、无需 cgo,支持中英混合)。已实现 `internal/tts` + `cmd/ttsprobe`。部署:`~/.local/lib/chatterbox/onnxruntime_arm64.so`(须 ORT 1.23.x——HF 仓里那份 arm64 是 1.22 不兼容,用 onnxruntime 官方 release v1.23.2 linux-aarch64)、`~/.local/share/chatterbox/melo_weights/`(model.onnx / tokens.txt / lexicon.txt,HF getcharzp/go-speech)。实测:主机 RTF 0.16(加载 1.1s);Frame 加载 ~2s、RTF≈0.7(合成 2.9s 语音约 2s);播放走 `internal/pipe`。
+- 回复复读防护(app 层):对话结果去掉“用户原话”前缀、纯复读换更严提示重试一次,避免进 history 滚雪球。
 
 ## MVP 范围(v0.1)
 
 **包含:**
 
 1. **形象**(暂缓——VR 前端显示方式未定,晚点推进):3D glTF 角色,基础动画(idle / 说话 / 看向用户);
-2. **语音闭环**:麦克风常开采集 → VAD → 内网 Qwen3-Omni 统一服务(带画面帧+上下文)→ 回复 → 播放;
-3. **画面理解**:自行实现的面板捕获组件取当前 VR 画面 → 降采样 → 送 Qwen3-Omni 统一服务,支持"看着画面聊"。
+2. **语音闭环**:麦克风常开采集 → VAD → 本地 Paraformer(ASR)→ 内网 qwen4 对话 → 本地 MeloTTS → 播放;
+3. **画面理解**:自行实现的面板捕获组件取当前 VR 画面 → 降采样 → 送内网 qwen4(带画面帧+上下文),支持"看着画面聊"。
 
 **不包含(Phase 2+):** 操作权限(文字输入注入、游戏启停、窗口调整)及权限分级模型;barge-in 打断、唤醒词等体验增强(MVP 后评估)。
 
@@ -66,13 +67,12 @@
              │ 内网 (WiFi/LAN)
             ▼
   ┌─────────────────────────────────────────┐
-  │ Qwen3-Omni 统一服务(待部署)       │
-  │  · 视觉理解(画面帧)             │
-  │  · 语音识别 + 合成               │
+  │ qwen4 多模态服务(Ollama)           │
+  │  · 视觉理解 + 对话(画面帧+历史)   │
   └─────────────────────────────────────────┘
 ```
 
-语音环:音频(+画面帧+对话上下文)→ VAD 断句 → 内网 Qwen3-Omni 统一服务 → 回复(文本/语音)→ 播放(口型/动画联动)。全链路流式,内网低延迟;调用形态(组件式或端到端语音对语音)见开放问题。
+语音环:麦克风 → VAD 断句 → 本地 Paraformer(ASR)→ 文本 + 当前画面帧 + 历史 → 内网 qwen4 → 回复文本 → 本地 MeloTTS(分句流式)→ PipeWire 播放。全链路已在 Frame 真机跑通。
 
 ## 取画面机制研究(framecorder 学习笔记)
 
@@ -103,7 +103,7 @@
 |---|---|---|
 | 目的 | 录视频(72/90 fps 连续) | 给 LLM 看静帧(1–5 fps 或按需) |
 | 反畸变 | 全功能(三通道色差、tile 优化) | 可大幅简化:单眼(优势眼)平面视图,双线性即可;甚至可先直接送 raw crop 验证理解效果 |
-| 输出 | NV12 → 硬件编码器 → mp4 | 降采样小图(如 ≤1024 宽)→ CPU 回读(几百 KB,开销可忽略)→ 内网送 Qwen3-Omni |
+| 输出 | NV12 → 硬件编码器 → mp4 | 降采样小图(如 ≤1024 宽)→ CPU 回读(几百 KB,开销可忽略)→ 内网送 qwen4 |
 | 音频 | 游戏声+麦克风混音、ducking、AAC | 只要麦克风→ASR;TTS 播放走另一条路 |
 | 编码器/muxer/clip/同步 | 全套 | **全部不需要** |
 | 不引入 | — | framecorder 代码/依赖一律不进本仓库 |
@@ -148,14 +148,13 @@
    - 简化反畸变 + 低分辨率回读 → 内网发送的端到端验证;
    - **产出:话痨版捕获组件跑通,能把"用户正在看到的画面"以静帧形式送进程序。**
 2. **麦克风采集集成**:PipeWire loopback 路径、系统 AEC 对 TTS 回声的实际效果、离头静音行为确认。
-3. **端到端延迟预算**:内网 Qwen3-Omni 统一服务全链路流式(单服务,少一跳中转);建议先定指标(如首轮语音回复首音 < 2 s)再细化调用形态。
+3. **端到端延迟预算**:本地 ASR/TTS + 内网 qwen4 全链路;建议先定指标(如首轮语音回复首音 < 2 s)再细化流式形态。
 
 ## 开放问题(后续决定)
 
 - [x] **TTS 路线**:已定 → 本地 MeloTTS(Go+ONNX purego,参考 go-speech;2026-12-17 定,Frame 实测通过)
-- [ ] Qwen3-Omni 调用形态:组件式(语音识别→文本→视觉理解→回复→合成,各环节可独立控制)vs 端到端语音对语音(画面帧+音频输入、语音输出一体);影响延迟与实现复杂度
-- [ ] Qwen3-Omni 内网部署细节:版本/量化、流式与打断能力、音色设定
-- [ ] Qwen3-Omni 对接细节:接口形态、送帧分辨率/频率策略、上下文管理
+- [x] ASR 路线(2026-12-17):本地 Paraformer(go-speech);视觉+对话走内网 qwen4(组件式:本地 ASR → 文本+画面 → qwen4 → 本地 TTS)
+- [ ] qwen4 对话细节:送帧分辨率/频率策略、上下文管理、system prompt 调优(有时回答偏长)、流式输出与打断
 - [ ] **形象 VR 前端显示方式(暂缓,晚点推进)**:候选 OVR(OpenVR)叠加面板——framecorder 的 dashboard tab 即此类机制在 Frame 上与游戏并行运行的已验证实例,但 3D glTF 形象在 overlay 上同屏渲染未验证(overlay 通常是平面 UI 面板,需离屏渲染→overlay 纹理);其他候选:系统级集成、或"无游戏时形象可见、游戏中仅语音+视觉"。定了之后再推进形象设计(概念稿 → Blender 建模 → 动画清单)
 - [ ] 口型方案:音频驱动下颌 vs viseme 预设
 - [ ] Phase 2 操作权限模型:白名单免确认 vs 语音确认的边界

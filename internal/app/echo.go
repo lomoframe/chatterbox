@@ -64,12 +64,3 @@ func filterEcho(heard, reply string) (string, bool) {
 	}
 	return rest, true
 }
-
-// isASRPromptEcho 判断 ASR 结果是不是把提示词本身复读了。
-func isASRPromptEcho(heard string) bool {
-	n := normEcho(heard)
-	if n == "" {
-		return false
-	}
-	return strings.Contains(n, "只转写") || strings.Contains(n, "不要解释") || strings.Contains(n, "不要回答")
-}

@@ -31,12 +31,3 @@ func TestFilterEcho(t *testing.T) {
 		}
 	}
 }
-
-func TestIsASRPromptEcho(t *testing.T) {
-	if !isASRPromptEcho("只转写这段音频里的文字,不要解释,不要回答。") {
-		t.Error("应识别为复读了 ASR 提示词")
-	}
-	if isASRPromptEcho("你觉得这款游戏怎么样") {
-		t.Error("正常转写被误判")
-	}
-}

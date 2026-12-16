@@ -1,13 +1,13 @@
-// Package omni 是内网 Qwen3-Omni(Ollama)客户端:文本(+画面帧)→ 回复。
+// Package omni 是内网多模态大模型(Ollama)客户端:文本(+画面帧)→ 回复。
 //
 // 走 Ollama 原生 /api/generate:自己拼 ChatML 提示词,支持按请求开/关
 // thinking(think 字段)、附带 base64 图片(images 字段),并返回各阶段耗时
-// 统计(实测:think=false 时单轮约 2.4s,think=true 约 30s,所以客户端默认
-// 关闭 thinking)。
+// 统计。默认模型为 qwen4:latest(支持 vision);语音识别已改为本地
+// Paraformer(internal/asr),本包只负责看图对话。
 //
-// 为什么不用 /api/chat:服务端这个 GGUF 模型(qwen3vlmoe)的 chat template
-// 丢失(/api/show 里 template 只有 "{{ .Prompt }}"),/api/chat 多轮时不会
-// 渲染 <|im_start|>role 标记,模型看到的是无角色分隔的纯文本,于是会复读
+// 为什么不用 /api/chat:服务端模型的 chat template 丢失(/api/show 里
+// template 只有 "{{ .Prompt }}"),/api/chat 多轮时不会渲染
+// <|im_start|>role 标记,模型看到的是无角色分隔的纯文本,于是会复读
 // 上一条回复、无视新问题。手拼 ChatML 走 /api/generate 后多轮正常。
 package omni
 
@@ -26,15 +26,15 @@ import (
 const (
 	// DefaultBaseURL 是内网 Ollama 服务地址(Mac)。
 	DefaultBaseURL = "http://192.168.1.39:11434"
-	// DefaultModel 是内网部署的 Qwen3-Omni 模型。
-	DefaultModel = "ninjasatwork/qwen3-omni-abliterated:30b"
+	// DefaultModel 是内网部署的 Qwen4 多模态模型。
+	DefaultModel = "qwen4:latest"
 )
 
 // Config 配置客户端。
 type Config struct {
 	BaseURL   string       // 空 = DefaultBaseURL
 	Model     string       // 空 = DefaultModel
-	Think     bool         // 是否开启 thinking(默认关:实测关 ≈2.4s,开 ≈30s)
+	Think     bool         // 是否开启 thinking(默认关,回复更快)
 	MaxTokens int          // 限制回复 token 数(num_predict);0 = 不限
 	HTTP      *http.Client // 空 = 120s 超时的默认客户端
 }

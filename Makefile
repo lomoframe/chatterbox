@@ -16,7 +16,7 @@ SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 FRAME_HOST ?= frame
 FRAME_DIR  ?= Games/chatterbox
 
-.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 spv clean
+.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 asrprobe asrprobe-arm64 asr-weights spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -79,6 +79,23 @@ ttsprobe-arm64:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
 		./scripts/frame-env.sh $(SYS_ARM64) \
 		go build -o bin/ttsprobe-frame ./cmd/ttsprobe
+
+# 本地 ASR(Paraformer,go-speech):-tts 做 TTS→ASR 往返测试,或 -wav 识别 16k WAV
+asrprobe:
+	go build -o bin/asrprobe ./cmd/asrprobe
+
+asrprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o bin/asrprobe-frame ./cmd/asrprobe
+
+# 把 ~/.local/share/chatterbox/paraformer_weights 同步到 Frame(HF/ModelScope:
+# getcharzp/go-speech 的 paraformer_weights:model.int8.onnx / tokens.txt / am.mvn,
+# 可选 punctuation_model.onnx / punctuation_tokens.json)
+ASR_WEIGHTS ?= $(HOME)/.local/share/chatterbox/paraformer_weights
+asr-weights:
+	ssh $(FRAME_HOST) 'mkdir -p ~/.local/share/chatterbox/paraformer_weights'
+	rsync -av --partial $(ASR_WEIGHTS)/ $(FRAME_HOST):.local/share/chatterbox/paraformer_weights/
 
 # 重新生成取画面着色器 SPIR-V(需要 glslc;生成物随仓库提交)
 spv:

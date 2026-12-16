@@ -1,8 +1,9 @@
 //go:build linux && (amd64 || arm64)
 
 // Package app 是话痨的主对话环(MVP):
-// 麦克风 → 能量门限 VAD 断句 → Qwen3-Omni 转写语音(ASR)→
-// 文本 + 当前画面 PNG 问 Qwen3-Omni → 回复文本 → 本地 MeloTTS 合成 → PipeWire 播放。
+// 麦克风 → 能量门限 VAD 断句 → 本地 Paraformer 转写语音(ASR)→
+// 文本 + 当前画面 PNG 问内网多模态模型(qwen4)→ 回复文本 →
+// 本地 MeloTTS 合成 → PipeWire 播放。
 package app
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"chatterbox/internal/asr"
 	"chatterbox/internal/capture"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/pipe"
@@ -31,14 +33,13 @@ const (
 
 const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:简短,一般 1~2 句、尽量不超过 40 个字;不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
 
-const asrPrompt = `只转写这段音频里的文字,不要解释,不要回答。`
-
 // Config 是主对话环的配置(各子项 0 值使用各自默认)。
 type Config struct {
 	Capture  capture.Config
 	Eye      string // 单眼裁剪:left / right / none;空 = right
 	NoScreen bool   // 不取画面(没有显示/helper 的开发场景)
 
+	ASR    asr.Config
 	Omni   omni.Config
 	TTS    tts.Config
 	Mic    pipe.MicConfig
@@ -55,6 +56,7 @@ type Config struct {
 type App struct {
 	cfg     Config
 	cap     *capture.Capturer
+	asr     *asr.Engine
 	tts     *tts.Engine
 	omni    *omni.Client
 	vad     *VAD
@@ -94,6 +96,15 @@ func New(cfg Config) (*App, error) {
 	if cfg.TTS.Speed <= 0 {
 		cfg.TTS.Speed = 1.0
 	}
+	if cfg.ASR.LibPath == "" || cfg.ASR.ModelDir == "" {
+		def := asr.DefaultConfig()
+		if cfg.ASR.LibPath == "" {
+			cfg.ASR.LibPath = def.LibPath
+		}
+		if cfg.ASR.ModelDir == "" {
+			cfg.ASR.ModelDir = def.ModelDir
+		}
+	}
 	if cfg.Omni.MaxTokens == 0 {
 		cfg.Omni.MaxTokens = 200 // 限制回复长度,避免长篇大论拖慢语音播报
 	}
@@ -114,10 +125,16 @@ func New(cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.asr, err = asr.New(cfg.ASR)
+	if err != nil {
+		a.tts.Destroy()
+		return nil, err
+	}
 	if !cfg.NoScreen {
 		capn, err := capture.New(cfg.Capture)
 		if err != nil {
 			a.tts.Destroy()
+			a.asr.Destroy()
 			return nil, err
 		}
 		s := capn.Scanout()
@@ -131,6 +148,7 @@ func New(cfg Config) (*App, error) {
 		default:
 			_ = capn.Close()
 			a.tts.Destroy()
+			a.asr.Destroy()
 			return nil, fmt.Errorf("未知 Eye %q(可选 left/right/none)", cfg.Eye)
 		}
 		a.cap = capn
@@ -143,6 +161,10 @@ func (a *App) Close() {
 	if a.cap != nil {
 		_ = a.cap.Close()
 		a.cap = nil
+	}
+	if a.asr != nil {
+		a.asr.Destroy()
+		a.asr = nil
 	}
 	if a.tts != nil {
 		a.tts.Destroy()
@@ -252,39 +274,21 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		}()
 	}
 
-	// 1) 语音 → 文本(Qwen3-Omni,音频 WAV 塞 images 字段)
-	//    模型偶发会把提示词原样复读回来,这时重试一次。
-	wav := tts.EncodeWAV(pcm16k, micRate)
+	// 1) 语音 → 文本(本地 Paraformer,输入 16k S16LE 整句)
 	t0 := time.Now()
-	var heard string
-	for attempt := 1; attempt <= 2; attempt++ {
-		asr, err := a.omni.Chat(ctx, []omni.Message{{
-			Role:   "user",
-			Text:   asrPrompt,
-			Images: [][]byte{wav},
-		}})
-		if err != nil {
-			if a.cap != nil {
-				<-grabCh
-			}
-			return fmt.Errorf("ASR: %w", err)
+	heard, err := a.asr.Transcribe(pcm16k)
+	if err != nil {
+		if a.cap != nil {
+			<-grabCh
 		}
-		heard = strings.TrimSpace(asr.Text)
-		if isASRPromptEcho(heard) {
-			a.log.Printf("ASR 复读了提示词(第 %d 次):%q", attempt, heard)
-			heard = ""
-			if attempt == 1 {
-				continue
-			}
-			break
-		}
-		break
+		return fmt.Errorf("ASR: %w", err)
 	}
+	heard = strings.TrimSpace(heard)
 	if heard == "" {
 		if a.cap != nil {
 			<-grabCh
 		}
-		a.log.Printf("ASR 没听到有效内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
+		a.log.Printf("ASR 没听到内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
 		return nil
 	}
 	a.log.Printf("听到(%s):%s", time.Since(t0).Round(time.Millisecond), heard)
