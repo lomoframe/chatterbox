@@ -42,6 +42,7 @@
 - **TTS**:Ollama `/v1/audio/speech` 对旧模型返回 400 → **本地 MeloTTS**(见下)。
 - **本地 TTS(已定,2026-12-17)**:参考 GetcharZp/go-speech 的 MeloTTS 引擎(Go + ONNX,onnxruntime 由 purego 运行时加载、无需 cgo,支持中英混合)。已实现 `internal/tts` + `cmd/ttsprobe`。部署:`~/.local/lib/chatterbox/onnxruntime_arm64.so`(须 ORT 1.23.x——HF 仓里那份 arm64 是 1.22 不兼容,用 onnxruntime 官方 release v1.23.2 linux-aarch64)、`~/.local/share/chatterbox/melo_weights/`(model.onnx / tokens.txt / lexicon.txt,HF getcharzp/go-speech)。实测:主机 RTF 0.16(加载 1.1s);Frame 加载 ~2s、RTF≈0.7(合成 2.9s 语音约 2s);播放走 `internal/pipe`。
 - 回复复读防护(app 层):对话结果去掉“用户原话”前缀、纯复读换更严提示重试一次,避免进 history 滚雪球。
+- **技能(skill)机制(2026-12-17)**:`internal/skill` 注册表 + 提示词约定的工具调用(模型模板缺失,用不了原生 tool_calls:在 system prompt 写技能说明,模型需要时只输出一行 `{"tool":"<名>","arguments":{...}}`,app 解析执行后把结果回给模型继续生成最终回复,`Parse` 容忍模型在 JSON 前后漏出文字)。内置技能 `set_language`:切换回复输出语言(默认简体中文,zh/en/ja/ko;语音说“以后用英文回答”即可切换,后续轮次持续生效)。
 
 ## MVP 范围(v0.1)
 

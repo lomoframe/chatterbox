@@ -23,6 +23,7 @@ import (
 	"chatterbox/internal/capture"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/pipe"
+	"chatterbox/internal/skill"
 	"chatterbox/internal/tts"
 )
 
@@ -31,7 +32,7 @@ const (
 	maxHistory = 6     // 保留最近多少条文本回合(3 轮)
 )
 
-const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:默认简短,一般 1~2 句、40 字左右;用户要求详细说明或问题确实需要时可以适当展开,但不要啰嗦。不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
+const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用当前回复语言口语化地回答:默认简短,一般 1~2 句、40 字左右;用户要求详细说明或问题确实需要时可以适当展开,但不要啰嗦。不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
 
 // Config 是主对话环的配置(各子项 0 值使用各自默认)。
 type Config struct {
@@ -65,6 +66,9 @@ type App struct {
 	play    *pipe.Player
 	history []omni.Message
 	system  string
+
+	skills     *skill.Registry
+	outputLang string // 当前回复语言代码(默认 zh)
 }
 
 // New 构造 App:加载 TTS 模型、初始化 omni 客户端与取画面(可选)。
@@ -114,11 +118,29 @@ func New(cfg Config) (*App, error) {
 	}
 
 	a := &App{
-		cfg:    cfg,
-		omni:   omni.New(cfg.Omni),
-		vad:    NewVAD(cfg.VAD, micRate),
-		log:    log.New(os.Stderr, "chatterbox ", log.Ltime|log.Lmsgprefix),
-		system: system,
+		cfg:        cfg,
+		omni:       omni.New(cfg.Omni),
+		vad:        NewVAD(cfg.VAD, micRate),
+		log:        log.New(os.Stderr, "chatterbox ", log.Ltime|log.Lmsgprefix),
+		system:     system,
+		outputLang: "zh",
+		skills:     skill.New(),
+	}
+	// 内置技能:切换回复语言(默认简体中文)。模型按需通过 JSON 协议调用。
+	if err := a.skills.Register(skill.Def{
+		Name:        "set_language",
+		Description: "切换回复使用的输出语言。用户要求换一种语言回答、或指定用某种语言交流时调用。",
+		Params:      `{"language": "<语言代码: zh=简体中文, en=英文, ja=日文, ko=韩文>"}`,
+		Run: func(args map[string]any) (string, error) {
+			lang := strings.ToLower(strings.TrimSpace(fmt.Sprint(args["language"])))
+			if lang == "" || lang == "<nil>" {
+				return "", fmt.Errorf("缺少 language 参数")
+			}
+			a.outputLang = lang
+			return "已把回复语言切换为" + langName(lang), nil
+		},
+	}); err != nil {
+		return nil, err
 	}
 	var err error
 	a.tts, err = tts.New(cfg.TTS)
@@ -154,6 +176,34 @@ func New(cfg Config) (*App, error) {
 		a.cap = capn
 	}
 	return a, nil
+}
+
+// langName 把语言代码转成给模型看的名称。
+func langName(code string) string {
+	switch code {
+	case "zh", "zh-cn", "chinese", "中文":
+		return "简体中文"
+	case "en", "english", "英文":
+		return "英文(English)"
+	case "ja", "japanese", "日文":
+		return "日文"
+	case "ko", "korean", "韩文":
+		return "韩文"
+	}
+	return code
+}
+
+// systemText 生成本轮 system prompt:基础设定 + 当前回复语言 + 可用技能说明。
+func (a *App) systemText() string {
+	var b strings.Builder
+	b.WriteString(a.system)
+	b.WriteString("\n当前回复语言:")
+	b.WriteString(langName(a.outputLang))
+	if p := a.skills.Prompt(); p != "" {
+		b.WriteString("\n\n")
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 // Close 释放 App 持有的资源(New 之后、Run 结束调用)。
@@ -308,31 +358,44 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	}
 
 	// 3) 对话:system + 历史 + 本轮(用户文本 + 画面图)
-	//    模型偶发会复述用户原话(纯复读或“原话+回答”),纯复读时换更严提示重试一次。
+	//    - 模型输出技能调用(JSON)时执行技能,把结果回给模型继续生成最终回复
+	//    - 模型偶发会复述用户原话(纯复读或“原话+回答”),纯复读时换更严提示重试一次
 	user := omni.Message{Role: "user", Text: heard}
 	if imgPNG != nil {
 		user.Images = [][]byte{imgPNG}
 	}
 	t1 := time.Now()
 	var reply string
-	for attempt := 1; attempt <= 2; attempt++ {
-		sys := a.system
-		if attempt > 1 {
-			sys += "\n重要:不要复述用户的原话,直接回答用户的问题。"
-		}
-		msgs := make([]omni.Message, 0, 2+len(a.history))
-		msgs = append(msgs, omni.Message{Role: "system", Text: sys})
-		msgs = append(msgs, a.history...)
-		msgs = append(msgs, user)
+	echoTries := 0
+	msgs := make([]omni.Message, 0, 3+len(a.history))
+	msgs = append(msgs, omni.Message{Role: "system", Text: a.systemText()})
+	msgs = append(msgs, a.history...)
+	msgs = append(msgs, user)
+	for step := 0; step < 5; step++ {
 		rep, err := a.omni.Chat(ctx, msgs)
 		if err != nil {
 			return fmt.Errorf("对话: %w", err)
 		}
 		raw := strings.TrimSpace(rep.Text)
+		if call, ok := a.skills.Parse(raw); ok {
+			out, serr := a.skills.Run(call)
+			if serr != nil {
+				out = "执行失败:" + serr.Error()
+			}
+			a.log.Printf("技能 %s(%v): %s", call.Name, call.Args, out)
+			msgs[0] = omni.Message{Role: "system", Text: a.systemText()}
+			msgs = append(msgs,
+				omni.Message{Role: "assistant", Text: raw},
+				omni.Message{Role: "user", Text: "（技能 " + call.Name + " 执行结果:" + out + "）继续回答用户刚才的问题,不要提技能/工具/JSON。"},
+			)
+			continue
+		}
 		clean, echoed := filterEcho(heard, raw)
 		if echoed {
-			a.log.Printf("回复复读了用户的话(第 %d 次):%q", attempt, raw)
-			if clean == "" && attempt == 1 {
+			a.log.Printf("回复复读了用户的话(第 %d 次):%q", echoTries+1, raw)
+			echoTries++
+			if clean == "" && echoTries < 2 {
+				msgs[0] = omni.Message{Role: "system", Text: a.systemText() + "\n重要:不要复述用户的原话,直接回答用户的问题。"}
 				continue
 			}
 			reply = clean
@@ -343,7 +406,7 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	}
 	a.log.Printf("回复(%s):%s", time.Since(t1).Round(time.Millisecond), reply)
 	if reply == "" {
-		a.log.Printf("回复始终是复读,本轮跳过")
+		a.log.Printf("回复始终是复读或被技能占用,本轮跳过")
 		return nil
 	}
 	a.emit("reply", reply)
