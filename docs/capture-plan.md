@@ -73,8 +73,8 @@ chatterbox(Go 主进程)
 
 - [x] helper 安装/解锁流程跑通(2026-12-17,ssh + scripts/install-helper.sh,`sudo setcap cap_sys_admin+ep`)
 - [x] 游戏运行中捕获"用户正在看到的画面"静帧:Frame 上抓到 SteamVR 库界面+透视(左右眼各 1024×1024 PNG)。实测扫描输出:4320×2160@120、fourcc `XR24`、modifier `0x0500000000000001`(QCOM UBWC 压缩)、pitch 17408;每眼 2160×2160,在扫描输出里**每眼 180° 倒置**(与 framecorder 记录一致),画面带透镜畸变(Stage 0 预期)
-- [ ] 开销实测:GPU ms/帧、CPU%、内存驻留(预期远低于 framecorder 的 0.45 ms/帧——捕获只有 1–5 fps);
-- [ ] 长跑稳定:长时间捕获不掉帧、不卡死、无 fd 泄漏(合成器重建 swapchain 时 fb id/inode 缓存的行为);
+- [x] 开销(初步):Frame 上 `Grab` 单次平均 ~1.7ms(256 宽输出,120 次 soak),HeapAlloc 2.8MB;GPU/CPU% 未细分;
+- [x] 长跑(初步):`captureprobe -soak 120` 连续抓取 0 失败、fd 稳态 16→16(预热 5 次后,首次导入的缓存 VkImage 各占 1 个 dma-buf fd);合成器重建 swapchain 的场景未专门构造
 - [ ] 真机上 `WAIT_VBLANK` 可用(驱动初始化了 vblank,时间戳为真实 vblank 时刻);不可用时退化为按刷新率的节拍休眠(PC 上的 nvidia 专有驱动即如此)
 - [x] Stage 0 静帧实送 Qwen3-Omni(Ollama `192.168.1.39:11434`,模型 `ninjasatwork/qwen3-omni-abliterated:30b`):能识别 VR 游戏库界面、多数游戏名与透视背景;**180° 倒置明显拖累文字识别**(转正后识别明显更准)→ 已加 `Config.Flip180`(着色器 push constant `flip`,28 字节;`captureprobe -flip`;单测通过);透镜畸变影响可控,Stage 1 反畸变继续缓;单轮响应约 30s(30B Q4 + thinking),实时对话需评估关 thinking/提速;
 - [x] PC 开发路径:Vulkan 导入+着色器+回读用 udmabuf(linear)在 NVIDIA 驱动上实测通过;完整 KMS→helper 导出→Vulkan 导入在 Frame 真机跑通。
