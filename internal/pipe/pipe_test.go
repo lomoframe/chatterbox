@@ -57,15 +57,20 @@ func TestLivePlayer(t *testing.T) {
 		pcm[i*2] = byte(v)
 		pcm[i*2+1] = byte(v >> 8)
 	}
-	w, err := p.Write(pcm)
-	if err != nil {
-		t.Fatalf("Write: %v", err)
+	// 连续两轮 Write+Drain:验证 drain 后流会重新激活,第二轮不会卡死
+	// (曾经的现象:第一轮结束后流停在 PAUSED,第二轮 Write 写满环形缓冲后死等)。
+	for round := 1; round <= 2; round++ {
+		t0 := time.Now()
+		w, err := p.Write(pcm)
+		if err != nil {
+			t.Fatalf("第 %d 轮 Write: %v", round, err)
+		}
+		if w != len(pcm) {
+			t.Errorf("第 %d 轮写入 %d 字节,期望 %d", round, w, len(pcm))
+		}
+		if err := p.Drain(); err != nil {
+			t.Fatalf("第 %d 轮 Drain: %v", round, err)
+		}
+		t.Logf("第 %d 轮播放 %d 字节完成(%dHz,含排空共 %s)", round, w, rate, time.Since(t0).Round(time.Millisecond))
 	}
-	if w != len(pcm) {
-		t.Errorf("写入 %d 字节,期望 %d", w, len(pcm))
-	}
-	if err := p.Drain(); err != nil {
-		t.Fatalf("Drain: %v", err)
-	}
-	t.Logf("播放 %d 字节完成(%dHz)", w, rate)
 }

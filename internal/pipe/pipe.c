@@ -362,6 +362,7 @@ struct pw_play {
 	struct spa_hook listener;
 	struct ring ring;
 	int started;
+	int drained; /* 本次 drain 完成(drained 回调),由 ring.mu 保护 */
 	uint32_t stride; /* 每帧字节数 = channels * 2 */
 };
 
@@ -402,10 +403,19 @@ static void play_process(void *data) {
 	pw_stream_queue_buffer(p->stream, b);
 }
 
+static void play_drained(void *data) {
+	struct pw_play *p = data;
+	pthread_mutex_lock(&p->ring.mu);
+	p->drained = 1;
+	pthread_cond_broadcast(&p->ring.cond);
+	pthread_mutex_unlock(&p->ring.mu);
+}
+
 static const struct pw_stream_events play_events = {
 	PW_VERSION_STREAM_EVENTS,
 	.state_changed = play_state_changed,
 	.process = play_process,
+	.drained = play_drained,
 };
 
 pw_play *pw_play_new(const char *target, uint32_t rate, uint32_t channels,
@@ -514,16 +524,34 @@ int pw_play_drain(pw_play *p, char *err, size_t errlen) {
 		if (pthread_cond_timedwait(&p->ring.cond, &p->ring.mu, &deadline) == ETIMEDOUT) break;
 	}
 	int closed = p->ring.closed;
+	p->drained = 0;
 	pthread_mutex_unlock(&p->ring.mu);
 	if (closed) {
 		set_err(err, errlen, "播放流已关闭");
 		return -1;
 	}
+	/* flush + drain:等队列里剩下的缓冲播完(drained 回调,最多 5s)。
+	   注意 flush(drain=true) 之后流会停在 PAUSED,必须 set_active 恢复,
+	   否则下一次 Write 永远等不到 process 回调(环形缓冲写满后死等)。 */
 	pw_thread_loop_lock(p->loop);
 	int rc = pw_stream_flush(p->stream, true);
 	pw_thread_loop_unlock(p->loop);
 	if (rc < 0) {
 		set_err(err, errlen, "pw_stream_flush 失败: %d", rc);
+		return -1;
+	}
+	pthread_mutex_lock(&p->ring.mu);
+	ring_deadline(&deadline, 5000);
+	while (!p->drained && !p->ring.closed) {
+		if (pthread_cond_timedwait(&p->ring.cond, &p->ring.mu, &deadline) == ETIMEDOUT) break;
+	}
+	closed = p->ring.closed;
+	pthread_mutex_unlock(&p->ring.mu);
+	pw_thread_loop_lock(p->loop);
+	pw_stream_set_active(p->stream, true);
+	pw_thread_loop_unlock(p->loop);
+	if (closed) {
+		set_err(err, errlen, "播放流已关闭");
 		return -1;
 	}
 	return 0;

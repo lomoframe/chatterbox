@@ -330,17 +330,22 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		audioSecs  float64
 	)
 	for i, s := range sents {
+		ts := time.Now()
 		pcm, err := a.tts.Synthesize(s)
 		if err != nil {
 			return fmt.Errorf("TTS(第 %d/%d 句): %w", i+1, len(sents), err)
 		}
+		synth := time.Since(ts)
 		if i == 0 {
 			firstReady = time.Since(t2)
 		}
 		audioSecs += float64(len(pcm)) / 2 / float64(tts.SampleRate)
+		tw := time.Now()
 		if _, err := a.play.Write(pcm); err != nil {
-			return fmt.Errorf("播放: %w", err)
+			return fmt.Errorf("播放(第 %d/%d 句): %w", i+1, len(sents), err)
 		}
+		a.log.Printf("TTS 第 %d/%d 句:合成 %s(%d 字节),写入 %s",
+			i+1, len(sents), synth.Round(time.Millisecond), len(pcm), time.Since(tw).Round(time.Millisecond))
 	}
 	a.log.Printf("TTS %d 句 / %.2f 秒语音:首句就绪 %s,全部写入 %s",
 		len(sents), audioSecs, firstReady.Round(time.Millisecond), time.Since(t2).Round(time.Millisecond))

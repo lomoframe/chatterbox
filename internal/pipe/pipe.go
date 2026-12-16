@@ -160,18 +160,27 @@ func OpenPlayer(cfg PlayerConfig) (*Player, error) {
 func (p *Player) Rate() int     { return p.rate }
 func (p *Player) Channels() int { return p.ch }
 
+// writeStallTimeout 是 Write 持续无法写入任何字节的容忍上限(播放回调不消费)。
+const writeStallTimeout = 10 * time.Second
+
 // Write 写 S16LE 交织 PCM,阻塞直到写完(或出错)。
 func (p *Player) Write(b []byte) (int, error) {
 	total := 0
+	lastProgress := time.Now()
 	for total < len(b) {
 		rest := b[total:]
 		n := C.pw_play_write(p.c, unsafe.Pointer(&rest[0]), C.size_t(len(rest)), 200)
 		runtime.KeepAlive(rest)
 		if n > 0 {
 			total += int(n)
+			lastProgress = time.Now()
 			continue
 		}
 		if n == 0 {
+			if time.Since(lastProgress) > writeStallTimeout {
+				return total, fmt.Errorf("播放流 %s 无进展(卡住):已写 %d/%d 字节",
+					writeStallTimeout, total, len(b))
+			}
 			continue // 等空间超时,继续等
 		}
 		if e := C.GoString(C.pw_play_error(p.c)); e != "" {
