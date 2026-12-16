@@ -29,7 +29,7 @@ const (
 	maxHistory = 6     // 保留最近多少条文本回合(3 轮)
 )
 
-const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:简短,一般 1~2 句、尽量不超过 40 个字;不要用 markdown、列表、表情符号。回答会被直接朗读出来。`
+const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:简短,一般 1~2 句、尽量不超过 40 个字;不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
 
 const asrPrompt = `只转写这段音频里的文字,不要解释,不要回答。`
 
@@ -253,25 +253,38 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	}
 
 	// 1) 语音 → 文本(Qwen3-Omni,音频 WAV 塞 images 字段)
+	//    模型偶发会把提示词原样复读回来,这时重试一次。
 	wav := tts.EncodeWAV(pcm16k, micRate)
 	t0 := time.Now()
-	asr, err := a.omni.Chat(ctx, []omni.Message{{
-		Role:   "user",
-		Text:   asrPrompt,
-		Images: [][]byte{wav},
-	}})
-	if err != nil {
-		if a.cap != nil {
-			<-grabCh
+	var heard string
+	for attempt := 1; attempt <= 2; attempt++ {
+		asr, err := a.omni.Chat(ctx, []omni.Message{{
+			Role:   "user",
+			Text:   asrPrompt,
+			Images: [][]byte{wav},
+		}})
+		if err != nil {
+			if a.cap != nil {
+				<-grabCh
+			}
+			return fmt.Errorf("ASR: %w", err)
 		}
-		return fmt.Errorf("ASR: %w", err)
+		heard = strings.TrimSpace(asr.Text)
+		if isASRPromptEcho(heard) {
+			a.log.Printf("ASR 复读了提示词(第 %d 次):%q", attempt, heard)
+			heard = ""
+			if attempt == 1 {
+				continue
+			}
+			break
+		}
+		break
 	}
-	heard := strings.TrimSpace(asr.Text)
 	if heard == "" {
 		if a.cap != nil {
 			<-grabCh
 		}
-		a.log.Printf("ASR 没听到内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
+		a.log.Printf("ASR 没听到有效内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
 		return nil
 	}
 	a.log.Printf("听到(%s):%s", time.Since(t0).Round(time.Millisecond), heard)
@@ -291,22 +304,42 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	}
 
 	// 3) 对话:system + 历史 + 本轮(用户文本 + 画面图)
+	//    模型偶发会复述用户原话(纯复读或“原话+回答”),纯复读时换更严提示重试一次。
 	user := omni.Message{Role: "user", Text: heard}
 	if imgPNG != nil {
 		user.Images = [][]byte{imgPNG}
 	}
-	msgs := make([]omni.Message, 0, 2+len(a.history))
-	msgs = append(msgs, omni.Message{Role: "system", Text: a.system})
-	msgs = append(msgs, a.history...)
-	msgs = append(msgs, user)
 	t1 := time.Now()
-	rep, err := a.omni.Chat(ctx, msgs)
-	if err != nil {
-		return fmt.Errorf("对话: %w", err)
+	var reply string
+	for attempt := 1; attempt <= 2; attempt++ {
+		sys := a.system
+		if attempt > 1 {
+			sys += "\n重要:不要复述用户的原话,直接回答用户的问题。"
+		}
+		msgs := make([]omni.Message, 0, 2+len(a.history))
+		msgs = append(msgs, omni.Message{Role: "system", Text: sys})
+		msgs = append(msgs, a.history...)
+		msgs = append(msgs, user)
+		rep, err := a.omni.Chat(ctx, msgs)
+		if err != nil {
+			return fmt.Errorf("对话: %w", err)
+		}
+		raw := strings.TrimSpace(rep.Text)
+		clean, echoed := filterEcho(heard, raw)
+		if echoed {
+			a.log.Printf("回复复读了用户的话(第 %d 次):%q", attempt, raw)
+			if clean == "" && attempt == 1 {
+				continue
+			}
+			reply = clean
+			break
+		}
+		reply = raw
+		break
 	}
-	reply := strings.TrimSpace(rep.Text)
 	a.log.Printf("回复(%s):%s", time.Since(t1).Round(time.Millisecond), reply)
 	if reply == "" {
+		a.log.Printf("回复始终是复读,本轮跳过")
 		return nil
 	}
 	a.emit("reply", reply)
