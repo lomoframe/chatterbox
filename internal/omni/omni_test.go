@@ -125,6 +125,26 @@ func TestErrorFieldIn200(t *testing.T) {
 	}
 }
 
+func TestMaxTokens(t *testing.T) {
+	var gotOptions map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		gotOptions, _ = body["options"].(map[string]any)
+		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"ok"},"done":true}`)
+	}))
+	defer srv.Close()
+
+	c := New(Config{BaseURL: srv.URL, MaxTokens: 123})
+	if _, err := c.Chat(context.Background(), []Message{{Role: "user", Text: "hi"}}); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if gotOptions["num_predict"] != float64(123) {
+		t.Errorf("options.num_predict = %v,期望 123", gotOptions["num_predict"])
+	}
+}
+
 // TestLive 直连内网 Ollama;未设置 OMNI_LIVE=1 时跳过(会加载模型,耗时数秒)。
 func TestLive(t *testing.T) {
 	if os.Getenv("OMNI_LIVE") == "" {

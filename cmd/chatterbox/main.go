@@ -34,6 +34,7 @@ func main() {
 	omniBase := flag.String("omni-base", omni.DefaultBaseURL, "Qwen3-Omni(Ollama)地址")
 	omniModel := flag.String("omni-model", omni.DefaultModel, "Qwen3-Omni 模型")
 	omniThink := flag.Bool("omni-think", false, "开启 thinking(慢,默认关)")
+	omniMaxTok := flag.Int("omni-max-tokens", 0, "回复 token 上限(num_predict;0 = 用默认 200)")
 
 	ttsDef := tts.DefaultConfig()
 	ttsLib := flag.String("tts-lib", ttsDef.LibPath, "onnxruntime 动态库路径")
@@ -53,7 +54,7 @@ func main() {
 		Capture:  capture.Config{MaxWidth: *maxW, Flip180: *flip},
 		Eye:      *eye,
 		NoScreen: *noScreen,
-		Omni:     omni.Config{BaseURL: *omniBase, Model: *omniModel, Think: *omniThink},
+		Omni:     omni.Config{BaseURL: *omniBase, Model: *omniModel, Think: *omniThink, MaxTokens: *omniMaxTok},
 		TTS: tts.Config{
 			LibPath:    *ttsLib,
 			ModelDir:   *ttsModelDir,

@@ -26,18 +26,20 @@ const (
 
 // Config 配置客户端。
 type Config struct {
-	BaseURL string       // 空 = DefaultBaseURL
-	Model   string       // 空 = DefaultModel
-	Think   bool         // 是否开启 thinking(默认关:实测关 ≈2.4s,开 ≈30s)
-	HTTP    *http.Client // 空 = 120s 超时的默认客户端
+	BaseURL   string       // 空 = DefaultBaseURL
+	Model     string       // 空 = DefaultModel
+	Think     bool         // 是否开启 thinking(默认关:实测关 ≈2.4s,开 ≈30s)
+	MaxTokens int          // 限制回复 token 数(num_predict);0 = 不限
+	HTTP      *http.Client // 空 = 120s 超时的默认客户端
 }
 
 // Client 是 Qwen3-Omni(Ollama)客户端。
 type Client struct {
-	base  string
-	model string
-	think bool
-	hc    *http.Client
+	base      string
+	model     string
+	think     bool
+	maxTokens int
+	hc        *http.Client
 }
 
 // New 创建客户端。
@@ -52,10 +54,11 @@ func New(cfg Config) *Client {
 		cfg.HTTP = &http.Client{Timeout: 120 * time.Second}
 	}
 	return &Client{
-		base:  strings.TrimRight(cfg.BaseURL, "/"),
-		model: cfg.Model,
-		think: cfg.Think,
-		hc:    cfg.HTTP,
+		base:      strings.TrimRight(cfg.BaseURL, "/"),
+		model:     cfg.Model,
+		think:     cfg.Think,
+		maxTokens: cfg.MaxTokens,
+		hc:        cfg.HTTP,
 	}
 }
 
@@ -94,10 +97,11 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
-	Think    bool          `json:"think"`
+	Model    string         `json:"model"`
+	Messages []chatMessage  `json:"messages"`
+	Stream   bool           `json:"stream"`
+	Think    bool           `json:"think"`
+	Options  map[string]any `json:"options,omitempty"`
 }
 
 type chatResponse struct {
@@ -119,6 +123,9 @@ type chatResponse struct {
 // Chat 发送一次非流式对话请求。
 func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 	req := chatRequest{Model: c.model, Stream: false, Think: c.think}
+	if c.maxTokens > 0 {
+		req.Options = map[string]any{"num_predict": c.maxTokens}
+	}
 	for _, m := range msgs {
 		cm := chatMessage{Role: m.Role, Content: m.Text}
 		for _, img := range m.Images {

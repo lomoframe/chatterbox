@@ -29,7 +29,7 @@ const (
 	maxHistory = 6     // 保留最近多少条文本回合(3 轮)
 )
 
-const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化、简短地回答,一般 1~3 句;不要用 markdown、列表、表情符号。回答会被直接朗读出来。`
+const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:简短,一般 1~2 句、尽量不超过 40 个字;不要用 markdown、列表、表情符号。回答会被直接朗读出来。`
 
 const asrPrompt = `只转写这段音频里的文字,不要解释,不要回答。`
 
@@ -91,6 +91,9 @@ func New(cfg Config) (*App, error) {
 	}
 	if cfg.TTS.Speed <= 0 {
 		cfg.TTS.Speed = 1.0
+	}
+	if cfg.Omni.MaxTokens == 0 {
+		cfg.Omni.MaxTokens = 200 // 限制回复长度,避免长篇大论拖慢语音播报
 	}
 	system := cfg.SystemPrompt
 	if system == "" {
@@ -215,8 +218,31 @@ func (a *App) drainMic() {
 	a.vad.Reset()
 }
 
-// handleUtterance 处理一句完整语音:ASR → (画面 + 文本)对话 → TTS → 播放。
+// handleUtterance 处理一句完整语音:ASR ∥ 抓画面 → 对话 → 分句流式 TTS+播放。
 func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
+	tStart := time.Now()
+
+	// 0) 并行:一边 ASR 一边抓当前画面(PNG)
+	type grabResult struct {
+		png  []byte
+		w, h int
+		took time.Duration
+		err  error
+	}
+	grabCh := make(chan grabResult, 1)
+	if a.cap != nil {
+		go func() {
+			t := time.Now()
+			fr, err := a.cap.Grab()
+			if err != nil {
+				grabCh <- grabResult{err: err}
+				return
+			}
+			pngBytes, err := encodePNG(fr)
+			grabCh <- grabResult{png: pngBytes, w: fr.Width, h: fr.Height, took: time.Since(t), err: err}
+		}()
+	}
+
 	// 1) 语音 → 文本(Qwen3-Omni,音频 WAV 塞 images 字段)
 	wav := tts.EncodeWAV(pcm16k, micRate)
 	t0 := time.Now()
@@ -226,28 +252,31 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		Images: [][]byte{wav},
 	}})
 	if err != nil {
+		if a.cap != nil {
+			<-grabCh
+		}
 		return fmt.Errorf("ASR: %w", err)
 	}
 	heard := strings.TrimSpace(asr.Text)
 	if heard == "" {
+		if a.cap != nil {
+			<-grabCh
+		}
 		a.log.Printf("ASR 没听到内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
 		return nil
 	}
 	a.log.Printf("听到(%s):%s", time.Since(t0).Round(time.Millisecond), heard)
 
-	// 2) 当前画面(可选)
+	// 2) 收画面结果(ASR 期间已在后台抓完)
 	var imgPNG []byte
 	if a.cap != nil {
-		t := time.Now()
-		fr, err := a.cap.Grab()
-		if err != nil {
-			a.log.Printf("取画面失败(本次无图继续): %v", err)
-		} else if pngBytes, err := encodePNG(fr); err != nil {
-			a.log.Printf("PNG 编码失败: %v", err)
+		gr := <-grabCh
+		if gr.err != nil {
+			a.log.Printf("取画面/编码失败(本次无图继续): %v", gr.err)
 		} else {
-			imgPNG = pngBytes
-			a.log.Printf("画面 %dx%d → PNG %d 字节(%s)",
-				fr.Width, fr.Height, len(imgPNG), time.Since(t).Round(time.Millisecond))
+			imgPNG = gr.png
+			a.log.Printf("画面 %dx%d → PNG %d 字节(%s,与 ASR 并行)",
+				gr.w, gr.h, len(imgPNG), gr.took.Round(time.Millisecond))
 		}
 	}
 
@@ -278,24 +307,39 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		a.history = a.history[len(a.history)-maxHistory:]
 	}
 
-	// 4) TTS 合成
+	// 4) 分句流式 TTS + 播放:逐句合成并写入播放器,播放回调异步消费
+	//    → 播第一句的同时合成后面的句子(首响大幅提前)。
+	sents := splitSentences(reply)
+	if len(sents) == 0 {
+		sents = []string{reply}
+	}
 	t2 := time.Now()
-	ttsPCM, err := a.tts.Synthesize(reply)
-	if err != nil {
-		return fmt.Errorf("TTS: %w", err)
+	var (
+		firstReady time.Duration
+		audioSecs  float64
+	)
+	for i, s := range sents {
+		pcm, err := a.tts.Synthesize(s)
+		if err != nil {
+			return fmt.Errorf("TTS(第 %d/%d 句): %w", i+1, len(sents), err)
+		}
+		if i == 0 {
+			firstReady = time.Since(t2)
+		}
+		audioSecs += float64(len(pcm)) / 2 / float64(tts.SampleRate)
+		if _, err := a.play.Write(pcm); err != nil {
+			return fmt.Errorf("播放: %w", err)
+		}
 	}
-	secs := float64(len(ttsPCM)) / 2 / float64(tts.SampleRate)
-	a.log.Printf("TTS %.2f 秒语音(%s)", secs, time.Since(t2).Round(time.Millisecond))
+	a.log.Printf("TTS %d 句 / %.2f 秒语音:首句就绪 %s,全部写入 %s",
+		len(sents), audioSecs, firstReady.Round(time.Millisecond), time.Since(t2).Round(time.Millisecond))
 
-	// 5) 播放
+	// 5) 等播完
 	t3 := time.Now()
-	if _, err := a.play.Write(ttsPCM); err != nil {
-		return fmt.Errorf("播放: %w", err)
-	}
 	if err := a.play.Drain(); err != nil {
 		return fmt.Errorf("播放排空: %w", err)
 	}
-	a.log.Printf("播放完成(%s)", time.Since(t3).Round(time.Millisecond))
+	a.log.Printf("播放完成(排空 %s,本轮共 %s)", time.Since(t3).Round(time.Millisecond), time.Since(tStart).Round(time.Millisecond))
 	return nil
 }
 
