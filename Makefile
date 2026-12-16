@@ -13,7 +13,7 @@ PROBE_FRAME := bin/captureprobe-frame
 CC_ARM64  ?= aarch64-linux-gnu-gcc
 SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 
-.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 omniprobe spv clean
+.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -43,6 +43,16 @@ captureprobe-arm64:
 # Phase 0/1 验证工具:给内网 Qwen3-Omni 发一条消息(可带图;实测关 thinking ≈2.4s)
 omniprobe:
 	go build -o bin/omniprobe ./cmd/omniprobe
+
+# Phase 0-2 验证工具:采麦克风 PCM / 播正弦波(真机验证 internal/pipe)
+pipprobe:
+	go build -o bin/pipprobe ./cmd/pipprobe
+
+# pipe 是 cgo(PipeWire)程序,arm64 交叉编译走 sysroot(见 scripts/frame-env.sh)
+pipprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o bin/pipprobe-frame ./cmd/pipprobe
 
 # 重新生成取画面着色器 SPIR-V(需要 glslc;生成物随仓库提交)
 spv:
