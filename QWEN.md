@@ -35,7 +35,8 @@
 ## 内网 AI 服务接入(2026-12-17 实测)
 
 - **Qwen3-Omni**:Mac 上的 Ollama(`http://192.168.1.39:11434`),模型 `ninjasatwork/qwen3-omni-abliterated:30b`(Q4_K_M,capabilities: vision / audio / tools / thinking);OpenAI 兼容接口 `/v1/chat/completions`,图片走 `image_url` 的 data URL。
-- 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;单轮响应约 30s(带 thinking,出 ~1000–1600 tokens)——实时对话需提速(关 thinking / 其他量化 / 流式)。
+- 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;**关闭 thinking(`think: false`)单轮约 2.4s**(prompt_eval 1090 tokens 含图片 ~1.6s + eval 63 tokens ~0.7s),质量仍可用 → `internal/omni` 默认关 thinking;开 thinking 时约 30s(出 ~1000–1600 tokens)。
+- 已实现:`internal/omni`(Ollama `/api/chat` 客户端,支持 think 开关/图片/耗时统计)+ `cmd/omniprobe`。
 - 另有 `qwen4:latest`(mlx)可用。
 
 ## MVP 范围(v0.1)
