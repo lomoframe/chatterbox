@@ -27,6 +27,7 @@ func TestABI(t *testing.T) {
 		{"MODE_GETPLANERESOURCES", ioctlModeGetPlaneRes, 0xc01064b5},
 		{"MODE_GETPLANE", ioctlModeGetPlane, 0xc02064b6},
 		{"MODE_GETFB2", ioctlModeGetFB2, 0xc06864ce},
+		{"PRIME_HANDLE_TO_FD", ioctlPrimeHandleToFD, 0xc00c642d},
 	}
 	for _, tt := range ioctls {
 		if tt.got != tt.want {
@@ -48,6 +49,7 @@ func TestABI(t *testing.T) {
 		{"drm_mode_get_plane_res", unsafe.Sizeof(drmModeGetPlaneRes{}), 16},
 		{"drm_mode_get_plane", unsafe.Sizeof(drmModeGetPlane{}), 32},
 		{"drm_mode_fb_cmd2", unsafe.Sizeof(drmModeFBCmd2{}), 104},
+		{"drm_prime_handle", unsafe.Sizeof(drmPrimeHandle{}), 12},
 	}
 	for _, tt := range sizes {
 		if tt.got != tt.want {
@@ -61,6 +63,7 @@ func TestABI(t *testing.T) {
 		fb2     drmModeFBCmd2
 		wv      drmWaitVblank
 		cardRes drmModeCardRes
+		prime   drmPrimeHandle
 	)
 	offsets := []struct {
 		name string
@@ -77,6 +80,7 @@ func TestABI(t *testing.T) {
 		{"drm_wait_vblank.TVUsec", unsafe.Offsetof(wv.TVUsec), 16},
 		{"drm_mode_card_res.crtc_id_ptr", unsafe.Offsetof(cardRes.CRTCIDPtr), 8},
 		{"drm_mode_card_res.count_crtcs", unsafe.Offsetof(cardRes.CountCRTCs), 36},
+		{"drm_prime_handle.fd", unsafe.Offsetof(prime.FD), 8},
 	}
 	for _, tt := range offsets {
 		if tt.got != tt.want {
@@ -133,8 +137,23 @@ func TestLiveScanout(t *testing.T) {
 	if s.Width <= 0 || s.Height <= 0 || s.Refresh <= 0 {
 		t.Errorf("Scanout 结果异常: %+v", s)
 	}
-	if _, err := card.PlaneFB(s.Plane); err != nil {
+	fbID, err := card.PlaneFB(s.Plane)
+	if err != nil {
 		t.Errorf("PlaneFB: %v", err)
+	}
+	if fbID != 0 {
+		exp, err := card.ExportFB(fbID)
+		switch {
+		case err == nil:
+			_ = unix.Close(exp.FD)
+			if exp.Width <= 0 || exp.Height <= 0 {
+				t.Errorf("ExportFB 结果异常: %+v", exp)
+			}
+		case errors.Is(err, ErrHidden):
+			// 非特权进程的预期:内核隐藏 GEM handle
+		default:
+			t.Errorf("ExportFB: %v", err)
+		}
 	}
 
 	t1, err := card.WaitVblank(s)

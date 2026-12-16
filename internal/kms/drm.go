@@ -41,6 +41,7 @@ var (
 	ioctlModeGetPlaneRes = ioc(iocRead|iocWrite, 0xb5, unsafe.Sizeof(drmModeGetPlaneRes{}))
 	ioctlModeGetPlane    = ioc(iocRead|iocWrite, 0xb6, unsafe.Sizeof(drmModeGetPlane{}))
 	ioctlModeGetFB2      = ioc(iocRead|iocWrite, 0xce, unsafe.Sizeof(drmModeFBCmd2{}))
+	ioctlPrimeHandleToFD = ioc(iocRead|iocWrite, 0x2d, unsafe.Sizeof(drmPrimeHandle{}))
 )
 
 const (
@@ -139,6 +140,13 @@ type drmModeFBCmd2 struct {
 type drmGEMClose struct {
 	Handle uint32
 	Pad    uint32
+}
+
+// drmPrimeHandle 对应 struct drm_prime_handle(DRM_IOCTL_PRIME_HANDLE_TO_FD)。
+type drmPrimeHandle struct {
+	Handle uint32
+	Flags  uint32
+	FD     int32
 }
 
 // drmWaitVblank 对应 union drm_wait_vblank:请求布局 {type, sequence, signal}

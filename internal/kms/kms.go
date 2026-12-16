@@ -1,8 +1,9 @@
 //go:build linux && (amd64 || arm64)
 
-// Package kms 封装 Linux DRM/KMS 的只读探测:找到 VR 合成器正在扫描输出的
-// 显示输出(带活动模式的 CRTC + framebuffer 最大的 plane),并按 vblank 节拍
-// 查询当前正在扫描的 framebuffer。全程只读,不做任何模式设置。
+// Package kms 封装 Linux DRM/KMS 的探测:找到 VR 合成器正在扫描输出的
+// 显示输出(带活动模式的 CRTC + framebuffer 最大的 plane),按 vblank 节拍
+// 查询当前正在扫描的 framebuffer,并把 framebuffer 导出为 dmabuf(ExportFB)。
+// 不做任何模式设置;唯一需要特权的是 ExportFB(CAP_SYS_ADMIN,见 internal/grab)。
 //
 // 机制参考 framecorder(src/kms.rs:GETRESOURCES → GETCRTC → GETPLANERESOURCES
 // → GETPLANE → GETFB2 → WAIT_VBLANK,1–5 fps 静帧用途下无需其高优先级队列与
@@ -27,6 +28,9 @@ var (
 	ErrNoActiveCRTC = errors.New("没有活动的显示输出(合成器或头显未运行)")
 	// ErrNoScanoutPlane 表示活动 CRTC 上没有正在扫描输出的 plane。
 	ErrNoScanoutPlane = errors.New("没有正在扫描输出的 plane(VR 合成器未运行)")
+	// ErrHidden 表示内核没有把 framebuffer 的 GEM handle 交出来(缺少 CAP_SYS_ADMIN;
+	// 需要通过带权限的 helper 导出,见 internal/grab)。
+	ErrHidden = errors.New("内核隐藏了 framebuffer 的 handle(需要 CAP_SYS_ADMIN,改用 grab helper)")
 )
 
 // Card 是一个打开的 DRM 设备节点。
@@ -176,23 +180,28 @@ func (c *Card) getPlane(id uint32) (drmModeGetPlane, error) {
 	return pl, nil
 }
 
-// getFB2 读取 framebuffer 元数据(宽高/格式等)。
-// GETFB2 返回的全新 GEM handle 用完立即关闭,避免内核对象泄漏。
-func (c *Card) getFB2(id uint32) (drmModeFBCmd2, error) {
+// framebuffer 调用 GETFB2 读取 framebuffer 元数据(宽高/格式/modifier/handles 等)。
+// 返回的 GEM handle 由调用者负责用 closeGEMs 关闭——GETFB2 每次都会新建
+// 全新 handle(见 drm.h 里 DRM_IOCTL_GEM_CLOSE 的注释),不关会累积泄漏。
+func (c *Card) framebuffer(id uint32) (drmModeFBCmd2, error) {
 	fb := drmModeFBCmd2{FBID: id}
 	if err := c.ioctl(ioctlModeGetFB2, unsafe.Pointer(&fb)); err != nil {
 		return drmModeFBCmd2{}, fmt.Errorf("GETFB2 %d: %w", id, err)
 	}
-	closed := make(map[uint32]bool, len(fb.Handles))
-	for _, h := range fb.Handles {
+	return fb, nil
+}
+
+// closeGEMs 关闭 GETFB2 返回的全部 GEM handle(同一 handle 被多个 plane 共用只关一次)。
+func (c *Card) closeGEMs(handles [4]uint32) {
+	closed := make(map[uint32]bool, len(handles))
+	for _, h := range handles {
 		if h == 0 || closed[h] {
-			continue // 同一 handle 可能被多个 plane 共用,只关一次
+			continue
 		}
 		closed[h] = true
 		closeReq := drmGEMClose{Handle: h}
-		_ = c.ioctl(ioctlGEMClose, unsafe.Pointer(&closeReq)) // 关闭失败不影响元数据
+		_ = c.ioctl(ioctlGEMClose, unsafe.Pointer(&closeReq)) // 关闭失败不影响后续操作
 	}
-	return fb, nil
 }
 
 // Scanout 描述当前由合成器驱动的显示输出。
@@ -266,8 +275,9 @@ func (c *Card) scanoutPlane(crtcID uint32) (uint32, error) {
 			continue
 		}
 		var area uint64
-		if fb, err := c.getFB2(pl.FBID); err == nil {
+		if fb, err := c.framebuffer(pl.FBID); err == nil {
 			area = uint64(fb.Width) * uint64(fb.Height)
+			c.closeGEMs(fb.Handles)
 		}
 		if !found || area > bestArea {
 			bestID, bestArea, found = id, area, true
@@ -338,6 +348,59 @@ func (c *Card) PlaneFB(plane uint32) (uint32, error) {
 		return 0, err
 	}
 	return pl.FBID, nil
+}
+
+// Exported 描述一个已导出为 dmabuf 的扫描输出 framebuffer。
+type Exported struct {
+	FD          int // dmabuf 的 fd,调用者负责关闭
+	Width       int
+	Height      int
+	PixelFormat uint32 // DRM fourcc
+	Modifier    uint64 // DRM format modifier(导入 Vulkan 时要原样带上)
+	Pitch       uint32
+	Offset      uint32
+}
+
+// ExportFB 把 framebuffer 导出为 dmabuf(供 Vulkan 零拷贝导入)。
+// 导出别人的 framebuffer 需要 CAP_SYS_ADMIN:无权限时 GETFB2 会把 GEM handle
+// 全部置 0,这里返回 ErrHidden。只支持单平面 framebuffer。
+// 成功时 GEM handle 已关闭,返回的 FD 由调用者负责关闭。
+func (c *Card) ExportFB(id uint32) (Exported, error) {
+	fb, err := c.framebuffer(id)
+	if err != nil {
+		return Exported{}, err
+	}
+	defer c.closeGEMs(fb.Handles)
+	if fb.Handles[0] == 0 {
+		return Exported{}, ErrHidden
+	}
+	for _, h := range fb.Handles[1:] {
+		if h != 0 {
+			return Exported{}, fmt.Errorf("不支持多平面 framebuffer %d(handles=%v)", id, fb.Handles)
+		}
+	}
+	fd, err := c.primeFD(fb.Handles[0])
+	if err != nil {
+		return Exported{}, fmt.Errorf("导出 framebuffer %d 为 dmabuf: %w", id, err)
+	}
+	return Exported{
+		FD:          fd,
+		Width:       int(fb.Width),
+		Height:      int(fb.Height),
+		PixelFormat: fb.PixelFormat,
+		Modifier:    fb.Modifier[0],
+		Pitch:       fb.Pitches[0],
+		Offset:      fb.Offsets[0],
+	}, nil
+}
+
+// primeFD 把 GEM handle 导出为 dmabuf fd(O_CLOEXEC)。
+func (c *Card) primeFD(handle uint32) (int, error) {
+	ph := drmPrimeHandle{Handle: handle, Flags: unix.O_CLOEXEC, FD: -1}
+	if err := c.ioctl(ioctlPrimeHandleToFD, unsafe.Pointer(&ph)); err != nil {
+		return 0, fmt.Errorf("PRIME_HANDLE_TO_FD: %w", err)
+	}
+	return int(ph.FD), nil
 }
 
 // MonotonicNow 返回 CLOCK_MONOTONIC 的当前读数,与 WaitVblank 的返回值同基准。
