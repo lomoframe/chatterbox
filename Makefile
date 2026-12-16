@@ -19,8 +19,10 @@ build:
 	go build -o $(BIN) ./cmd/chatterbox
 
 frame:
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o $(FRAME) ./cmd/chatterbox
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o $(GRAB_FRAME) ./cmd/chatterbox-grab
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o $(FRAME) ./cmd/chatterbox
 
 # 特权 helper(fb id → dmabuf);安装见 scripts/install-helper.sh
 grab:

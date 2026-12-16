@@ -1,0 +1,314 @@
+//go:build linux && (amd64 || arm64)
+
+// Package app 是话痨的主对话环(MVP):
+// 麦克风 → 能量门限 VAD 断句 → Qwen3-Omni 转写语音(ASR)→
+// 文本 + 当前画面 PNG 问 Qwen3-Omni → 回复文本 → 本地 MeloTTS 合成 → PipeWire 播放。
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"chatterbox/internal/capture"
+	"chatterbox/internal/omni"
+	"chatterbox/internal/pipe"
+	"chatterbox/internal/tts"
+)
+
+const (
+	micRate    = 16000 // 麦克风/ASR 用 16k 单声道 S16LE
+	maxHistory = 6     // 保留最近多少条文本回合(3 轮)
+)
+
+const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化、简短地回答,一般 1~3 句;不要用 markdown、列表、表情符号。回答会被直接朗读出来。`
+
+const asrPrompt = `只转写这段音频里的文字,不要解释,不要回答。`
+
+// Config 是主对话环的配置(各子项 0 值使用各自默认)。
+type Config struct {
+	Capture  capture.Config
+	Eye      string // 单眼裁剪:left / right / none;空 = right
+	NoScreen bool   // 不取画面(没有显示/helper 的开发场景)
+
+	Omni   omni.Config
+	TTS    tts.Config
+	Mic    pipe.MicConfig
+	Player pipe.PlayerConfig
+	VAD    VADConfig
+
+	SystemPrompt string // 覆盖默认 system prompt
+	Once         bool   // 处理完第一句语音就退出(验证用)
+}
+
+// App 是主对话环实例。
+type App struct {
+	cfg     Config
+	cap     *capture.Capturer
+	tts     *tts.Engine
+	omni    *omni.Client
+	vad     *VAD
+	log     *log.Logger
+	mic     *pipe.Mic
+	play    *pipe.Player
+	history []omni.Message
+	system  string
+}
+
+// New 构造 App:加载 TTS 模型、初始化 omni 客户端与取画面(可选)。
+func New(cfg Config) (*App, error) {
+	if cfg.Eye == "" {
+		cfg.Eye = "right"
+	}
+	if cfg.Mic.Rate == 0 {
+		cfg.Mic.Rate = micRate
+	}
+	if cfg.Mic.Channels == 0 {
+		cfg.Mic.Channels = 1
+	}
+	if cfg.Player.Rate == 0 {
+		cfg.Player.Rate = tts.SampleRate
+	}
+	if cfg.Player.Channels == 0 {
+		cfg.Player.Channels = 1
+	}
+	if cfg.TTS.LibPath == "" || cfg.TTS.ModelDir == "" {
+		def := tts.DefaultConfig()
+		if cfg.TTS.LibPath == "" {
+			cfg.TTS.LibPath = def.LibPath
+		}
+		if cfg.TTS.ModelDir == "" {
+			cfg.TTS.ModelDir = def.ModelDir
+		}
+	}
+	if cfg.TTS.Speed <= 0 {
+		cfg.TTS.Speed = 1.0
+	}
+	system := cfg.SystemPrompt
+	if system == "" {
+		system = defaultSystemPrompt
+	}
+
+	a := &App{
+		cfg:    cfg,
+		omni:   omni.New(cfg.Omni),
+		vad:    NewVAD(cfg.VAD, micRate),
+		log:    log.New(os.Stderr, "chatterbox ", log.Ltime|log.Lmsgprefix),
+		system: system,
+	}
+	var err error
+	a.tts, err = tts.New(cfg.TTS)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.NoScreen {
+		capn, err := capture.New(cfg.Capture)
+		if err != nil {
+			a.tts.Destroy()
+			return nil, err
+		}
+		s := capn.Scanout()
+		switch cfg.Eye {
+		case "left":
+			capn.SetCrop(image.Rect(0, 0, s.Width/2, s.Height))
+		case "right":
+			capn.SetCrop(image.Rect(s.Width/2, 0, s.Width, s.Height))
+		case "none":
+			capn.SetCrop(image.Rectangle{})
+		default:
+			_ = capn.Close()
+			a.tts.Destroy()
+			return nil, fmt.Errorf("未知 Eye %q(可选 left/right/none)", cfg.Eye)
+		}
+		a.cap = capn
+	}
+	return a, nil
+}
+
+// Close 释放 App 持有的资源(New 之后、Run 结束调用)。
+func (a *App) Close() {
+	if a.cap != nil {
+		_ = a.cap.Close()
+		a.cap = nil
+	}
+	if a.tts != nil {
+		a.tts.Destroy()
+		a.tts = nil
+	}
+}
+
+// Run 跑主对话环,直到 ctx 取消(或 Once 处理完第一句就返回)。
+func (a *App) Run(ctx context.Context) error {
+	mic, err := pipe.OpenMic(a.cfg.Mic)
+	if err != nil {
+		return err
+	}
+	defer mic.Close()
+	play, err := pipe.OpenPlayer(a.cfg.Player)
+	if err != nil {
+		return err
+	}
+	defer play.Close()
+	a.mic = mic
+	a.play = play
+
+	a.log.Printf("就绪:麦克风 %dHz/%dch,VAD 门限 %d(挂起 %v);%s",
+		mic.Rate(), mic.Channels(), a.vad.cfg.Threshold, a.vad.cfg.Hangover, a.screenDesc())
+
+	buf := make([]byte, 4096)
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		n, err := mic.ReadTimeout(buf, 300*time.Millisecond)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("读麦克风: %w", err)
+		}
+		if n == 0 {
+			continue
+		}
+		for _, utt := range a.vad.Process(buf[:n]) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			a.log.Printf("语音 %.2f 秒,开始处理", float64(len(utt))/2/micRate)
+			herr := a.handleUtterance(ctx, utt)
+			if herr != nil {
+				a.log.Printf("处理失败: %v", herr)
+			}
+			a.drainMic()
+			if a.cfg.Once {
+				return herr
+			}
+		}
+	}
+}
+
+func (a *App) screenDesc() string {
+	if a.cap == nil {
+		return "不取画面"
+	}
+	s := a.cap.Scanout()
+	return fmt.Sprintf("取画面 %dx%d(%s 眼)", s.Width, s.Height, a.cfg.Eye)
+}
+
+// drainMic 丢弃处理/播放期间积压的麦克风数据并重置 VAD(避免回声/旧声音再触发)。
+func (a *App) drainMic() {
+	buf := make([]byte, 8192)
+	for {
+		n, err := a.mic.ReadTimeout(buf, 0)
+		if err != nil || n == 0 {
+			break
+		}
+	}
+	a.vad.Reset()
+}
+
+// handleUtterance 处理一句完整语音:ASR → (画面 + 文本)对话 → TTS → 播放。
+func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
+	// 1) 语音 → 文本(Qwen3-Omni,音频 WAV 塞 images 字段)
+	wav := tts.EncodeWAV(pcm16k, micRate)
+	t0 := time.Now()
+	asr, err := a.omni.Chat(ctx, []omni.Message{{
+		Role:   "user",
+		Text:   asrPrompt,
+		Images: [][]byte{wav},
+	}})
+	if err != nil {
+		return fmt.Errorf("ASR: %w", err)
+	}
+	heard := strings.TrimSpace(asr.Text)
+	if heard == "" {
+		a.log.Printf("ASR 没听到内容(%s),跳过", time.Since(t0).Round(time.Millisecond))
+		return nil
+	}
+	a.log.Printf("听到(%s):%s", time.Since(t0).Round(time.Millisecond), heard)
+
+	// 2) 当前画面(可选)
+	var imgPNG []byte
+	if a.cap != nil {
+		t := time.Now()
+		fr, err := a.cap.Grab()
+		if err != nil {
+			a.log.Printf("取画面失败(本次无图继续): %v", err)
+		} else if pngBytes, err := encodePNG(fr); err != nil {
+			a.log.Printf("PNG 编码失败: %v", err)
+		} else {
+			imgPNG = pngBytes
+			a.log.Printf("画面 %dx%d → PNG %d 字节(%s)",
+				fr.Width, fr.Height, len(imgPNG), time.Since(t).Round(time.Millisecond))
+		}
+	}
+
+	// 3) 对话:system + 历史 + 本轮(用户文本 + 画面图)
+	user := omni.Message{Role: "user", Text: heard}
+	if imgPNG != nil {
+		user.Images = [][]byte{imgPNG}
+	}
+	msgs := make([]omni.Message, 0, 2+len(a.history))
+	msgs = append(msgs, omni.Message{Role: "system", Text: a.system})
+	msgs = append(msgs, a.history...)
+	msgs = append(msgs, user)
+	t1 := time.Now()
+	rep, err := a.omni.Chat(ctx, msgs)
+	if err != nil {
+		return fmt.Errorf("对话: %w", err)
+	}
+	reply := strings.TrimSpace(rep.Text)
+	a.log.Printf("回复(%s):%s", time.Since(t1).Round(time.Millisecond), reply)
+	if reply == "" {
+		return nil
+	}
+	// 记入历史(纯文本;超出条数丢最旧的)
+	a.history = append(a.history,
+		omni.Message{Role: "user", Text: heard},
+		omni.Message{Role: "assistant", Text: reply})
+	if len(a.history) > maxHistory {
+		a.history = a.history[len(a.history)-maxHistory:]
+	}
+
+	// 4) TTS 合成
+	t2 := time.Now()
+	ttsPCM, err := a.tts.Synthesize(reply)
+	if err != nil {
+		return fmt.Errorf("TTS: %w", err)
+	}
+	secs := float64(len(ttsPCM)) / 2 / float64(tts.SampleRate)
+	a.log.Printf("TTS %.2f 秒语音(%s)", secs, time.Since(t2).Round(time.Millisecond))
+
+	// 5) 播放
+	t3 := time.Now()
+	if _, err := a.play.Write(ttsPCM); err != nil {
+		return fmt.Errorf("播放: %w", err)
+	}
+	if err := a.play.Drain(); err != nil {
+		return fmt.Errorf("播放排空: %w", err)
+	}
+	a.log.Printf("播放完成(%s)", time.Since(t3).Round(time.Millisecond))
+	return nil
+}
+
+// encodePNG 把 capture.Frame(RGBA8)编码成 PNG。
+func encodePNG(fr *capture.Frame) ([]byte, error) {
+	img := &image.RGBA{
+		Pix:    fr.Pix,
+		Stride: fr.Width * 4,
+		Rect:   image.Rect(0, 0, fr.Width, fr.Height),
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
