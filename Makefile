@@ -7,8 +7,13 @@ BIN        := bin/chatterbox
 FRAME      := bin/chatterbox-frame
 GRAB       := bin/chatterbox-grab
 GRAB_FRAME := bin/chatterbox-grab-frame
+PROBE      := bin/captureprobe
+PROBE_FRAME := bin/captureprobe-frame
 
-.PHONY: build frame grab kmsprobe spv clean
+CC_ARM64  ?= aarch64-linux-gnu-gcc
+SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
+
+.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -24,6 +29,16 @@ grab:
 # Phase 0 验证工具:探测 DRM 显示输出并采样 vblank(见 docs/capture-plan.md)
 kmsprobe:
 	go build -o bin/kmsprobe ./cmd/kmsprobe
+
+# Phase 0 验证工具:抓一帧扫描画面写成 PNG(真机验证 internal/capture)
+captureprobe:
+	go build -o $(PROBE) ./cmd/captureprobe
+
+# capture 是 cgo(Vulkan)程序,arm64 交叉编译走 sysroot(见 scripts/frame-env.sh)
+captureprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o $(PROBE_FRAME) ./cmd/captureprobe
 
 # 重新生成取画面着色器 SPIR-V(需要 glslc;生成物随仓库提交)
 spv:

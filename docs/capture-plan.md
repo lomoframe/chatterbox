@@ -71,13 +71,13 @@ chatterbox(Go 主进程)
 
 ## 4. 真机验证清单(Phase 0-1 出口条件)
 
-- [ ] helper 安装/解锁流程跑通(开发者模式 + 密码);
-- [ ] 游戏运行中捕获"用户正在看到的画面"静帧,内容正确(含方向:注意 180° 翻转);
+- [x] helper 安装/解锁流程跑通(2026-12-17,ssh + scripts/install-helper.sh,`sudo setcap cap_sys_admin+ep`)
+- [x] 游戏运行中捕获"用户正在看到的画面"静帧:Frame 上抓到 SteamVR 库界面+透视(左右眼各 1024×1024 PNG)。实测扫描输出:4320×2160@120、fourcc `XR24`、modifier `0x0500000000000001`(QCOM UBWC 压缩)、pitch 17408;每眼 2160×2160,在扫描输出里**每眼 180° 倒置**(与 framecorder 记录一致),画面带透镜畸变(Stage 0 预期)
 - [ ] 开销实测:GPU ms/帧、CPU%、内存驻留(预期远低于 framecorder 的 0.45 ms/帧——捕获只有 1–5 fps);
 - [ ] 长跑稳定:长时间捕获不掉帧、不卡死、无 fd 泄漏(合成器重建 swapchain 时 fb id/inode 缓存的行为);
 - [ ] 真机上 `WAIT_VBLANK` 可用(驱动初始化了 vblank,时间戳为真实 vblank 时刻);不可用时退化为按刷新率的节拍休眠(PC 上的 nvidia 专有驱动即如此)
 - [ ] Stage 0 静帧实送 Qwen3-Omni,检查对游戏/系统画面的理解质量;
-- [ ] PC 开发路径:同一套 KMS/Vulkan 代码在 PC 上可跑(注意 UBWC 等 Adreno 特有行为的差异)。
+- [x] PC 开发路径:Vulkan 导入+着色器+回读用 udmabuf(linear)在 NVIDIA 驱动上实测通过;完整 KMS→helper 导出→Vulkan 导入在 Frame 真机跑通。
 
 ## 5. 风险与对策
 

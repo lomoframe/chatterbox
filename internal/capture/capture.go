@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -22,6 +23,9 @@ import (
 	"chatterbox/internal/kms"
 	"chatterbox/internal/vk"
 )
+
+// debugCapture 在 CHATTERBOX_DEBUG 非空时打印导出元数据(真机排查用)。
+var debugCapture = os.Getenv("CHATTERBOX_DEBUG") != ""
 
 //go:embed shaders/crop.spv
 var cropSPIRV []byte
@@ -142,6 +146,9 @@ func New(cfg Config) (*Capturer, error) {
 // Scanout 返回启动时探测到的显示输出信息。
 func (c *Capturer) Scanout() kms.Scanout { return c.scanout }
 
+// SetCrop 修改源裁剪区(像素坐标);零值 = 整幅画面。
+func (c *Capturer) SetCrop(rect image.Rectangle) { c.cfg.Crop = rect }
+
 // Close 释放全部资源。
 func (c *Capturer) Close() error {
 	for ino, b := range c.buffers {
@@ -173,6 +180,10 @@ func (c *Capturer) Grab() (*Frame, error) {
 	exp, err := c.exportFB(fbID)
 	if err != nil {
 		return nil, err
+	}
+	if debugCapture {
+		fmt.Fprintf(os.Stderr, "capture: fb=%d %dx%d fourcc=0x%08x modifier=0x%x pitch=%d offset=%d\n",
+			fbID, exp.Width, exp.Height, exp.PixelFormat, exp.Modifier, exp.Pitch, exp.Offset)
 	}
 	// dma-buf 支持 poll:POLLIN 表示最后一个 fence 已 signal(合成器画完了)。
 	// 读半帧防护;超时就直接读,真机(UBWC)上是关键一步。
