@@ -22,7 +22,8 @@ func TestChatRequestAndReply(t *testing.T) {
 		_ = json.Unmarshal(raw, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
-			"message": {"role": "assistant", "content": "你好", "thinking": ""},
+			"response": "你好",
+			"thinking": "",
 			"done": true,
 			"done_reason": "stop",
 			"total_duration": 2400000000,
@@ -43,8 +44,8 @@ func TestChatRequestAndReply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/chat" {
-		t.Errorf("请求 %s %s,期望 POST /api/chat", gotMethod, gotPath)
+	if gotMethod != http.MethodPost || gotPath != "/api/generate" {
+		t.Errorf("请求 %s %s,期望 POST /api/generate", gotMethod, gotPath)
 	}
 	if gotBody["model"] != DefaultModel {
 		t.Errorf("model = %v,期望 %s", gotBody["model"], DefaultModel)
@@ -55,14 +56,15 @@ func TestChatRequestAndReply(t *testing.T) {
 	if gotBody["think"] != false {
 		t.Errorf("think = %v,期望 false", gotBody["think"])
 	}
-	msgs, _ := gotBody["messages"].([]any)
-	if len(msgs) != 2 {
-		t.Fatalf("messages 数量 %d,期望 2", len(msgs))
+	wantPrompt := "<|im_start|>system\n你是话痨<|im_end|>\n" +
+		"<|im_start|>user\n画面里是什么?<|im_end|>\n" +
+		"<|im_start|>assistant\n"
+	if gotBody["prompt"] != wantPrompt {
+		t.Errorf("prompt = %q,期望 ChatML %q", gotBody["prompt"], wantPrompt)
 	}
-	user, _ := msgs[1].(map[string]any)
-	images, _ := user["images"].([]any)
+	images, _ := gotBody["images"].([]any)
 	if len(images) != 1 {
-		t.Fatalf("user images 数量 %d,期望 1", len(images))
+		t.Fatalf("images 数量 %d,期望 1", len(images))
 	}
 	if images[0] != base64.StdEncoding.EncodeToString(img) {
 		t.Errorf("images[0] 与 base64 编码不一致")
@@ -86,7 +88,7 @@ func TestThinkFlag(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		think = body["think"]
-		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"ok"},"done":true}`)
+		_, _ = io.WriteString(w, `{"response":"ok","done":true}`)
 	}))
 	defer srv.Close()
 
@@ -125,6 +127,70 @@ func TestErrorFieldIn200(t *testing.T) {
 	}
 }
 
+func TestCleanReply(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"你好呀", "你好呀"},
+		{"思考过程\n</think>\n\n最终回答", "最终回答"},
+		{"<think>思考</think>回答", "回答"},
+		{"<think>没闭合的思考", ""},
+		{"回答<|im_end|>", "回答"},
+		{strings.Repeat("字", 10), strings.Repeat("字", 10)},
+	}
+	for _, c := range cases {
+		if got := cleanReply(c.in); got != c.want {
+			t.Errorf("cleanReply(%q) = %q,期望 %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestBuildPromptMultiTurn(t *testing.T) {
+	prompt, images := buildPrompt([]Message{
+		{Role: "system", Text: "sys"},
+		{Role: "user", Text: "q1"},
+		{Role: "assistant", Text: "a1"},
+		{Role: "user", Text: "q2", Images: [][]byte{[]byte("img1"), []byte("img2")}},
+	})
+	want := "<|im_start|>system\nsys<|im_end|>\n" +
+		"<|im_start|>user\nq1<|im_end|>\n" +
+		"<|im_start|>assistant\na1<|im_end|>\n" +
+		"<|im_start|>user\nq2<|im_end|>\n" +
+		"<|im_start|>assistant\n"
+	if prompt != want {
+		t.Errorf("prompt =\n%q\n期望\n%q", prompt, want)
+	}
+	if len(images) != 2 {
+		t.Errorf("images 数量 %d,期望 2", len(images))
+	}
+}
+
+// TestLiveMultiTurn 验证多轮对话不会复读上一条回复(/api/chat 曾因缺
+// ChatML 模板导致模型复读)。设置 OMNI_LIVE=1 才跑。
+func TestLiveMultiTurn(t *testing.T) {
+	if os.Getenv("OMNI_LIVE") == "" {
+		t.Skip("设置 OMNI_LIVE=1 才跑内网实时测试")
+	}
+	c := New(Config{MaxTokens: 80})
+	hist := []Message{{Role: "system", Text: "你是话痨,用简体中文简短回答,一句话。"}}
+	qs := []string{"1+1等于几?", "中国的首都是哪里?", "太阳从哪边升起?"}
+	prev := ""
+	for _, q := range qs {
+		msgs := append(append([]Message{}, hist...), Message{Role: "user", Text: q})
+		rep, err := c.Chat(context.Background(), msgs)
+		if err != nil {
+			t.Fatalf("第 %d 轮 Chat: %v", len(hist)/2+1, err)
+		}
+		t.Logf("%s => %s (pc=%d, ev=%d)", q, rep.Text, rep.Stats.PromptCount, rep.Stats.EvalCount)
+		if strings.TrimSpace(rep.Text) == "" {
+			t.Errorf("第 %d 轮回复为空", len(hist)/2+1)
+		}
+		if rep.Text == prev {
+			t.Errorf("第 %d 轮回复与上轮完全重复: %q", len(hist)/2+1, rep.Text)
+		}
+		prev = rep.Text
+		hist = append(hist, Message{Role: "user", Text: q}, Message{Role: "assistant", Text: rep.Text})
+	}
+}
+
 func TestMaxTokens(t *testing.T) {
 	var gotOptions map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +198,7 @@ func TestMaxTokens(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		gotOptions, _ = body["options"].(map[string]any)
-		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"ok"},"done":true}`)
+		_, _ = io.WriteString(w, `{"response":"ok","done":true}`)
 	}))
 	defer srv.Close()
 

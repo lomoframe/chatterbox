@@ -1,8 +1,14 @@
 // Package omni 是内网 Qwen3-Omni(Ollama)客户端:文本(+画面帧)→ 回复。
 //
-// 走 Ollama 原生 /api/chat:支持按请求开/关 thinking(think 字段)、user 消息
-// 内嵌 base64 图片(images 字段),并返回各阶段耗时统计(实测:think=false 时
-// 单轮约 2.4s,think=true 约 30s,所以客户端默认关闭 thinking)。
+// 走 Ollama 原生 /api/generate:自己拼 ChatML 提示词,支持按请求开/关
+// thinking(think 字段)、附带 base64 图片(images 字段),并返回各阶段耗时
+// 统计(实测:think=false 时单轮约 2.4s,think=true 约 30s,所以客户端默认
+// 关闭 thinking)。
+//
+// 为什么不用 /api/chat:服务端这个 GGUF 模型(qwen3vlmoe)的 chat template
+// 丢失(/api/show 里 template 只有 "{{ .Prompt }}"),/api/chat 多轮时不会
+// 渲染 <|im_start|>role 标记,模型看到的是无角色分隔的纯文本,于是会复读
+// 上一条回复、无视新问题。手拼 ChatML 走 /api/generate 后多轮正常。
 package omni
 
 import (
@@ -90,26 +96,18 @@ type Reply struct {
 	Stats    Stats
 }
 
-type chatMessage struct {
-	Role    string   `json:"role"`
-	Content string   `json:"content"`
-	Images  []string `json:"images,omitempty"`
+type generateRequest struct {
+	Model   string         `json:"model"`
+	Prompt  string         `json:"prompt"`
+	Images  []string       `json:"images,omitempty"`
+	Stream  bool           `json:"stream"`
+	Think   bool           `json:"think"`
+	Options map[string]any `json:"options,omitempty"`
 }
 
-type chatRequest struct {
-	Model    string         `json:"model"`
-	Messages []chatMessage  `json:"messages"`
-	Stream   bool           `json:"stream"`
-	Think    bool           `json:"think"`
-	Options  map[string]any `json:"options,omitempty"`
-}
-
-type chatResponse struct {
-	Message struct {
-		Role     string `json:"role"`
-		Content  string `json:"content"`
-		Thinking string `json:"thinking"`
-	} `json:"message"`
+type generateResponse struct {
+	Response           string `json:"response"`
+	Thinking           string `json:"thinking"`
 	TotalDuration      int64  `json:"total_duration"`
 	LoadDuration       int64  `json:"load_duration"`
 	PromptEvalCount    int    `json:"prompt_eval_count"`
@@ -120,24 +118,59 @@ type chatResponse struct {
 	Error              string `json:"error"`
 }
 
+// buildPrompt 把消息拼成 Qwen3 的 ChatML 提示词,并收集图片。
+func buildPrompt(msgs []Message) (prompt string, images [][]byte) {
+	var b strings.Builder
+	for _, m := range msgs {
+		role := m.Role
+		if role == "" {
+			role = "user"
+		}
+		b.WriteString("<|im_start|>")
+		b.WriteString(role)
+		b.WriteString("\n")
+		b.WriteString(m.Text)
+		b.WriteString("<|im_end|>\n")
+		for _, img := range m.Images {
+			images = append(images, img)
+		}
+	}
+	b.WriteString("<|im_start|>assistant\n")
+	return b.String(), images
+}
+
+// cleanReply 去掉模型偶尔漏出的思考段/控制标记:
+// 正常 think=false 不应有 </think>,但实测该量化模型偶尔把思考内容混进正文。
+func cleanReply(s string) string {
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		s = s[i+len("</think>"):]
+	}
+	if i := strings.Index(s, "<think>"); i >= 0 {
+		if j := strings.Index(s, "</think>"); j > i {
+			s = s[:i] + s[j+len("</think>"):]
+		} else {
+			s = s[:i]
+		}
+	}
+	s = strings.ReplaceAll(s, "<|im_end|>", "")
+	return strings.TrimSpace(s)
+}
+
 // Chat 发送一次非流式对话请求。
 func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
-	req := chatRequest{Model: c.model, Stream: false, Think: c.think}
+	prompt, images := buildPrompt(msgs)
+	req := generateRequest{Model: c.model, Prompt: prompt, Stream: false, Think: c.think}
 	if c.maxTokens > 0 {
 		req.Options = map[string]any{"num_predict": c.maxTokens}
 	}
-	for _, m := range msgs {
-		cm := chatMessage{Role: m.Role, Content: m.Text}
-		for _, img := range m.Images {
-			cm.Images = append(cm.Images, base64.StdEncoding.EncodeToString(img))
-		}
-		req.Messages = append(req.Messages, cm)
+	for _, img := range images {
+		req.Images = append(req.Images, base64.StdEncoding.EncodeToString(img))
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/chat", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/generate", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +187,7 @@ func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Ollama 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	var out chatResponse
+	var out generateResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("解析 Ollama 应答: %w", err)
 	}
@@ -162,8 +195,8 @@ func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 		return nil, fmt.Errorf("Ollama: %s", out.Error)
 	}
 	return &Reply{
-		Text:     out.Message.Content,
-		Thinking: out.Message.Thinking,
+		Text:     cleanReply(out.Response),
+		Thinking: out.Thinking,
 		Stats: Stats{
 			Total:       time.Duration(out.TotalDuration),
 			Load:        time.Duration(out.LoadDuration),
