@@ -8,7 +8,7 @@ FRAME      := bin/chatterbox-frame
 GRAB       := bin/chatterbox-grab
 GRAB_FRAME := bin/chatterbox-grab-frame
 
-.PHONY: build frame grab kmsprobe clean
+.PHONY: build frame grab kmsprobe spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -24,6 +24,10 @@ grab:
 # Phase 0 验证工具:探测 DRM 显示输出并采样 vblank(见 docs/capture-plan.md)
 kmsprobe:
 	go build -o bin/kmsprobe ./cmd/kmsprobe
+
+# 重新生成取画面着色器 SPIR-V(需要 glslc;生成物随仓库提交)
+spv:
+	glslc -O -fshader-stage=comp internal/capture/shaders/crop.comp -o internal/capture/shaders/crop.spv
 
 clean:
 	rm -rf bin

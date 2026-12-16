@@ -86,6 +86,9 @@ func (c *Card) Close() error {
 	return err
 }
 
+// Path 返回打开时的设备节点路径。
+func (c *Card) Path() string { return c.path }
+
 func (c *Card) ioctl(req uintptr, arg unsafe.Pointer) error {
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(c.fd), req, uintptr(arg)); errno != 0 {
 		return errno

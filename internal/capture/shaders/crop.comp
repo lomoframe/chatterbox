@@ -1,0 +1,39 @@
+#version 450
+// Stage 0 取画面转换:按裁剪区取源画面并双线性降采样到目标尺寸,输出 RGBA8。
+// push constant 布局与 internal/capture 的 pushParams(24 字节)一致。
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, std430) buffer Dst { uint px[]; } dst;
+
+layout(push_constant) uniform Params {
+    vec4 srcRect; // 源裁剪区:x, y, w, h(源像素坐标)
+    uint dstW;
+    uint dstH;
+} pc;
+
+void main() {
+    uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= pc.dstW || d.y >= pc.dstH) {
+        return;
+    }
+    // 输出像素中心 → 源裁剪区内坐标(以源像素中心为 0.5)
+    vec2 uv = (vec2(d) + 0.5) / vec2(pc.dstW, pc.dstH);
+    vec2 sp = pc.srcRect.xy + uv * pc.srcRect.zw;
+    // 手动双线性(texelFetch 不做过滤)
+    vec2 p = sp - 0.5;
+    ivec2 p0 = ivec2(floor(p));
+    vec2 f = p - floor(p);
+    ivec2 lo = ivec2(pc.srcRect.xy);
+    ivec2 hi = ivec2(pc.srcRect.xy + pc.srcRect.zw) - 1;
+    vec4 c00 = texelFetch(src, clamp(p0, lo, hi), 0);
+    vec4 c10 = texelFetch(src, clamp(p0 + ivec2(1, 0), lo, hi), 0);
+    vec4 c01 = texelFetch(src, clamp(p0 + ivec2(0, 1), lo, hi), 0);
+    vec4 c11 = texelFetch(src, clamp(p0 + ivec2(1, 1), lo, hi), 0);
+    vec4 c = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    uint r = uint(clamp(c.r * 255.0 + 0.5, 0.0, 255.0));
+    uint g = uint(clamp(c.g * 255.0 + 0.5, 0.0, 255.0));
+    uint b = uint(clamp(c.b * 255.0 + 0.5, 0.0, 255.0));
+    dst.px[d.y * pc.dstW + d.x] = r | (g << 8) | (b << 16) | (255u << 24);
+}
