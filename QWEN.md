@@ -27,7 +27,7 @@
 | 画面来源 | VR 渲染画面;覆盖三类场景:本机原生游戏、PC 串流游戏、系统日常操作 |
 | 取画面机制 | 自行实现 KMS scanout 捕获;机制学习自 [framecorder](https://github.com/coah80/framecorder),**不引入其代码/依赖** |
 | 视觉后端 | **与语音统一为内网 Qwen3-Omni 一个服务**(全模态:画面帧+音频输入,文本/语音输出) |
-| 语音链路 | ASR/TTS 统一采用 **Qwen3-Omni**(与视觉后端同服务,内网自建,待部署);麦克风采集走 SteamOS PipeWire loopback |
+| 语音链路 | ASR 走 Qwen3-Omni(音频 WAV 塞 `images` 字段);**TTS 用本地 MeloTTS**(Go+ONNX purego,参考 go-speech);麦克风采集/播放走 SteamOS PipeWire loopback |
 | 操作权限 | Phase 2+,**MVP 不含**;方向:游戏内文字输入、游戏启动/关闭、窗口大小位置调整 |
 | MVP 边界 | 语音 + 视觉先行;**形象模块暂缓**(显示方式未定,晚点推进) |
 | 隐私约束 | AI 链路全走内网,不依赖外网 API;画面不出内网 |
@@ -38,7 +38,8 @@
 - 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;**关闭 thinking(`think: false`)单轮约 2.4s**(prompt_eval 1090 tokens 含图片 ~1.6s + eval 63 tokens ~0.7s),质量仍可用 → `internal/omni` 默认关 thinking;开 thinking 时约 30s(出 ~1000–1600 tokens)。
 - 已实现:`internal/omni`(Ollama `/api/chat` 客户端,支持 think 开关/图片/耗时统计)+ `cmd/omniprobe`。
 - **音频输入(ASR)可行**(2026-12-17 实测):WAV base64 塞进 `/api/chat` 的 `message.images`(与图片同字段,Ollama 按内容识别;也可走兼容层 `/v1/audio/transcriptions`)。macOS `say` 合成的 16k 单声道 WAV 被正确转写,简洁提示词 ~0.9s;但提示词含糊时模型会退化成冗长自言自语(28.9s/2498 eval tokens),提示词要直白简短。
-- **TTS 不可用**:`/v1/audio/speech` 对本模型返回 400 `does not support speech`(Ollama 的 speech 支持属 LFM3 语音模型,不是通用);**TTS 需另选**(见开放问题)。
+- **TTS**:Ollama `/v1/audio/speech` 对本模型返回 400 `does not support speech` → 已改用**本地 MeloTTS**(见下)。
+- **本地 TTS(已定,2026-12-17)**:参考 GetcharZp/go-speech 的 MeloTTS 引擎(Go + ONNX,onnxruntime 由 purego 运行时加载、无需 cgo,支持中英混合)。已实现 `internal/tts` + `cmd/ttsprobe`。部署:`~/.local/lib/chatterbox/onnxruntime_arm64.so`(须 ORT 1.23.x——HF 仓里那份 arm64 是 1.22 不兼容,用 onnxruntime 官方 release v1.23.2 linux-aarch64)、`~/.local/share/chatterbox/melo_weights/`(model.onnx / tokens.txt / lexicon.txt,HF getcharzp/go-speech)。实测:主机 RTF 0.16(加载 1.1s);Frame 加载 ~2s、RTF≈0.7(合成 2.9s 语音约 2s);输出经 qwen3-omni 转写回原句;播放走 `internal/pipe`。
 - 另有 `qwen4:latest`(mlx)可用。
 
 ## MVP 范围(v0.1)
@@ -150,7 +151,7 @@
 
 ## 开放问题(后续决定)
 
-- [ ] **TTS 路线(2026-12-17 发现 qwen3-omni 的 Ollama 版不支持 speech)**:A. 独立部署 TTS 服务(CosyVoice / GPT-SoVITS 等);B. 在 Ollama 上部署 LFM3 语音模型;待定
+- [x] **TTS 路线**:已定 → 本地 MeloTTS(Go+ONNX purego,参考 go-speech;2026-12-17 定,Frame 实测通过)
 - [ ] Qwen3-Omni 调用形态:组件式(语音识别→文本→视觉理解→回复→合成,各环节可独立控制)vs 端到端语音对语音(画面帧+音频输入、语音输出一体);影响延迟与实现复杂度
 - [ ] Qwen3-Omni 内网部署细节:版本/量化、流式与打断能力、音色设定
 - [ ] Qwen3-Omni 对接细节:接口形态、送帧分辨率/频率策略、上下文管理

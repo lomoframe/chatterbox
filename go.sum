@@ -1,2 +1,10 @@
+github.com/ebitengine/purego v0.9.1 h1:a/k2f2HQU3Pi399RPW1MOaZyhKJL9w/xFpKAg4q1s0A=
+github.com/ebitengine/purego v0.9.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
+github.com/getcharzp/go-speech v0.0.0-20260927110419-c1c5988184ec h1:q53KUnk9Y//VIwCkkt9D0XNcsIasvq/2LxN1RzySxik=
+github.com/getcharzp/go-speech v0.0.0-20260927110419-c1c5988184ec/go.mod h1:hxAZYDEvRU/guxTgcHqDTi0yCG0ROKFNPwLM3xerRBI=
+github.com/getcharzp/onnxruntime_purego v0.0.0-20260118041137-401482b32507 h1:d+3aUbLHK9Nfaex6GLlIhb0R7wLHV7LkiUiy0qwU54g=
+github.com/getcharzp/onnxruntime_purego v0.0.0-20260118041137-401482b32507/go.mod h1:JxWrTrdNfR1D0HBxOQixFeC1vkLoz8HPxfBwJ2gF/rw=
+github.com/up-zero/gotool v0.0.0-20260214093844-61edc8b0ab17 h1:4KyEVI1iS4xhG12n0dc2kpcwJ9i74sd7enpvcsR0ACM=
+github.com/up-zero/gotool v0.0.0-20260214093844-61edc8b0ab17/go.mod h1:+jwIpLHojqHUvbEmNXv/F5acdHSEkJIbNXRqT1IE78I=
 golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
 golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

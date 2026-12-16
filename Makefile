@@ -13,7 +13,7 @@ PROBE_FRAME := bin/captureprobe-frame
 CC_ARM64  ?= aarch64-linux-gnu-gcc
 SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 
-.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 spv clean
+.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -53,6 +53,15 @@ pipprobe-arm64:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
 		./scripts/frame-env.sh $(SYS_ARM64) \
 		go build -o bin/pipprobe-frame ./cmd/pipprobe
+
+# Phase 2 验证工具:本地 MeloTTS 合成(purego 加载 onnxruntime;经 pipe 播放所以走 cgo)
+ttsprobe:
+	go build -o bin/ttsprobe ./cmd/ttsprobe
+
+ttsprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o bin/ttsprobe-frame ./cmd/ttsprobe
 
 # 重新生成取画面着色器 SPIR-V(需要 glslc;生成物随仓库提交)
 spv:
