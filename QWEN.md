@@ -32,6 +32,12 @@
 | MVP 边界 | 语音 + 视觉先行;**形象模块暂缓**(显示方式未定,晚点推进) |
 | 隐私约束 | AI 链路全走内网,不依赖外网 API;画面不出内网 |
 
+## 内网 AI 服务接入(2026-12-17 实测)
+
+- **Qwen3-Omni**:Mac 上的 Ollama(`http://192.168.1.39:11434`),模型 `ninjasatwork/qwen3-omni-abliterated:30b`(Q4_K_M,capabilities: vision / audio / tools / thinking);OpenAI 兼容接口 `/v1/chat/completions`,图片走 `image_url` 的 data URL。
+- 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;单轮响应约 30s(带 thinking,出 ~1000–1600 tokens)——实时对话需提速(关 thinking / 其他量化 / 流式)。
+- 另有 `qwen4:latest`(mlx)可用。
+
 ## MVP 范围(v0.1)
 
 **包含:**
