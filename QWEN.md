@@ -37,6 +37,8 @@
 - **Qwen3-Omni**:Mac 上的 Ollama(`http://192.168.1.39:11434`),模型 `ninjasatwork/qwen3-omni-abliterated:30b`(Q4_K_M,capabilities: vision / audio / tools / thinking);OpenAI 兼容接口 `/v1/chat/completions`,图片走 `image_url` 的 data URL。
 - 实测:Stage 0 静帧(右眼 1024×1024)可正常理解;**关闭 thinking(`think: false`)单轮约 2.4s**(prompt_eval 1090 tokens 含图片 ~1.6s + eval 63 tokens ~0.7s),质量仍可用 → `internal/omni` 默认关 thinking;开 thinking 时约 30s(出 ~1000–1600 tokens)。
 - 已实现:`internal/omni`(Ollama `/api/chat` 客户端,支持 think 开关/图片/耗时统计)+ `cmd/omniprobe`。
+- **音频输入(ASR)可行**(2026-12-17 实测):WAV base64 塞进 `/api/chat` 的 `message.images`(与图片同字段,Ollama 按内容识别;也可走兼容层 `/v1/audio/transcriptions`)。macOS `say` 合成的 16k 单声道 WAV 被正确转写,简洁提示词 ~0.9s;但提示词含糊时模型会退化成冗长自言自语(28.9s/2498 eval tokens),提示词要直白简短。
+- **TTS 不可用**:`/v1/audio/speech` 对本模型返回 400 `does not support speech`(Ollama 的 speech 支持属 LFM3 语音模型,不是通用);**TTS 需另选**(见开放问题)。
 - 另有 `qwen4:latest`(mlx)可用。
 
 ## MVP 范围(v0.1)
@@ -148,6 +150,7 @@
 
 ## 开放问题(后续决定)
 
+- [ ] **TTS 路线(2026-12-17 发现 qwen3-omni 的 Ollama 版不支持 speech)**:A. 独立部署 TTS 服务(CosyVoice / GPT-SoVITS 等);B. 在 Ollama 上部署 LFM3 语音模型;待定
 - [ ] Qwen3-Omni 调用形态:组件式(语音识别→文本→视觉理解→回复→合成,各环节可独立控制)vs 端到端语音对语音(画面帧+音频输入、语音输出一体);影响延迟与实现复杂度
 - [ ] Qwen3-Omni 内网部署细节:版本/量化、流式与打断能力、音色设定
 - [ ] Qwen3-Omni 对接细节:接口形态、送帧分辨率/频率策略、上下文管理
