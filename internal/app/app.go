@@ -47,6 +47,8 @@ type Config struct {
 
 	SystemPrompt string // 覆盖默认 system prompt
 	Once         bool   // 处理完第一句语音就退出(验证用)
+	// OnText 在对话进展时被调用(kind:"heard" 识别结果 / "reply" 回复),供 UI 显示。
+	OnText func(kind, text string)
 }
 
 // App 是主对话环实例。
@@ -206,6 +208,13 @@ func (a *App) screenDesc() string {
 	return fmt.Sprintf("取画面 %dx%d(%s 眼)", s.Width, s.Height, a.cfg.Eye)
 }
 
+// emit 把对话进展通知给外部(若设置了 OnText)。
+func (a *App) emit(kind, text string) {
+	if a.cfg.OnText != nil {
+		a.cfg.OnText(kind, text)
+	}
+}
+
 // drainMic 丢弃处理/播放期间积压的麦克风数据并重置 VAD(避免回声/旧声音再触发)。
 func (a *App) drainMic() {
 	buf := make([]byte, 8192)
@@ -266,6 +275,7 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		return nil
 	}
 	a.log.Printf("听到(%s):%s", time.Since(t0).Round(time.Millisecond), heard)
+	a.emit("heard", heard)
 
 	// 2) 收画面结果(ASR 期间已在后台抓完)
 	var imgPNG []byte
@@ -299,6 +309,7 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	if reply == "" {
 		return nil
 	}
+	a.emit("reply", reply)
 	// 记入历史(纯文本;超出条数丢最旧的)
 	a.history = append(a.history,
 		omni.Message{Role: "user", Text: heard},

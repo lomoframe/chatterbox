@@ -13,7 +13,10 @@ PROBE_FRAME := bin/captureprobe-frame
 CC_ARM64  ?= aarch64-linux-gnu-gcc
 SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 
-.PHONY: build frame grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 spv clean
+FRAME_HOST ?= frame
+FRAME_DIR  ?= Games/chatterbox
+
+.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -23,6 +26,18 @@ frame:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
 		./scripts/frame-env.sh $(SYS_ARM64) \
 		go build -o $(FRAME) ./cmd/chatterbox
+
+# 部署到 Steam Frame(参照 zuma):二进制放 ~/Games/chatterbox,图标进 hicolor
+# 主题,写桌面条目,伸手头的应用列表里手动点开(不会自动启动)。
+deploy: frame
+	ssh $(FRAME_HOST) 'mkdir -p ~/$(FRAME_DIR) ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps'
+	-ssh $(FRAME_HOST) 'pkill -x chatterbox; sleep 1'
+	scp $(FRAME) $(FRAME_HOST):$(FRAME_DIR)/chatterbox
+	scp packaging/chatterbox-icon.png $(FRAME_HOST):.local/share/icons/hicolor/512x512/apps/chatterbox.png
+	ssh $(FRAME_HOST) 'chmod +x ~/$(FRAME_DIR)/chatterbox'
+	ssh $(FRAME_HOST) 'printf "%s\n" "[Desktop Entry]" "Type=Application" "Name=话痨" "GenericName=VR AI Companion" "Comment=VR 语音 AI 伴侣(ASR + 画面理解 + 语音回复)" "Exec=$$HOME/$(FRAME_DIR)/chatterbox -eye right -flip" "Icon=chatterbox" "Terminal=false" "Categories=Game;" "Keywords=vr;ai;assistant;voice;" "StartupWMClass=chatterbox" > ~/.local/share/applications/chatterbox.desktop'
+	@sha256sum $(FRAME)
+	ssh $(FRAME_HOST) 'sha256sum ~/$(FRAME_DIR)/chatterbox'
 
 # 特权 helper(fb id → dmabuf);安装见 scripts/install-helper.sh
 grab:

@@ -137,6 +137,7 @@
 - 二进制 glibc 符号上限 GLIBC_2.38;X11 应用经 XWayland 运行;
 - SteamVR 提供 OpenVR 与 OpenXR loader(`/opt/steamvr/bin/linuxarm64`);
 - ARM64 上桌面窗口默认帧缓冲 MSAA 必须关闭,否则 `glfwSwapBuffers` SIGSEGV;
+- 对话显示窗口(`internal/ui`,GLFW+GL 3.3 core,内嵌思源黑体子集显示 ASR/回复;`-no-ui` 可关):GL 上下文绑定调用线程,`ui.New` 内 `runtime.LockOSThread()`,否则 goroutine 迁移后 GL 调用在 `libGLdispatch` 随机位置崩溃(同 zuma);
 - 交叉编译:`aarch64-linux-gnu-gcc` + ALARM sysroot,细节见 `~/code/govr/README.md`「构建与运行」。
 
 ## Phase 0 验证项(MVP 开工前,按风险排序)
@@ -166,4 +167,5 @@
 - 交付:单二进制,`make frame` 交叉编译;运行期不依赖外部资源文件(字体等走 go:embed 子集);
 - AI 服务全走内网,代码不得依赖外网 API;画面数据不出内网;
 - **framecorder 只作机制参考,其代码与依赖一律不进入本仓库;捕获组件自行实现**;
-- 动 Frame 真机前,先读 `~/code/govr/README.md` 的工具链与踩坑记录。
+- 动 Frame 真机前,先读 `~/code/govr/README.md` 的工具链与踩坑记录;
+- 部署(参照 zuma):`make deploy` 把 `bin/chatterbox-frame` 传到 Frame 的 `~/Games/chatterbox/chatterbox`,图标传 `~/.local/share/icons/hicolor/512x512/apps/chatterbox.png`,并写 `~/.local/share/applications/chatterbox.desktop`;正式使用由用户在桌面应用列表手动启动(不自动拉起)。

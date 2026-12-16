@@ -22,6 +22,7 @@ import (
 	"chatterbox/internal/omni"
 	"chatterbox/internal/pipe"
 	"chatterbox/internal/tts"
+	"chatterbox/internal/ui"
 )
 
 func main() {
@@ -30,6 +31,7 @@ func main() {
 	maxW := flag.Int("max-width", 1024, "送模型的画面最大宽度")
 	noScreen := flag.Bool("no-screen", false, "不取画面(只聊语音)")
 	once := flag.Bool("once", false, "处理完第一句语音就退出(验证用)")
+	noUI := flag.Bool("no-ui", false, "不开对话显示窗口(默认有 DISPLAY 时开窗口显示 ASR/回复)")
 
 	omniBase := flag.String("omni-base", omni.DefaultBaseURL, "Qwen3-Omni(Ollama)地址")
 	omniModel := flag.String("omni-model", omni.DefaultModel, "Qwen3-Omni 模型")
@@ -66,8 +68,23 @@ func main() {
 		SystemPrompt: *sysPrompt,
 		Once:         *once,
 	}
+	// 可选:对话显示窗口(有 DISPLAY 且没被 -no-ui 关掉时开一个窗口)
+	var uiWin *ui.Window
+	if !*noUI && os.Getenv("DISPLAY") != "" {
+		w, err := ui.New("话痨", 960, 640)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "chatterbox: 窗口创建失败,继续无窗口运行:", err)
+		} else {
+			uiWin = w
+			cfg.OnText = func(kind, text string) { uiWin.Append(kind, text) }
+		}
+	}
+
 	a, err := app.New(cfg)
 	if err != nil {
+		if uiWin != nil {
+			uiWin.Destroy()
+		}
 		fmt.Fprintln(os.Stderr, "chatterbox:", err)
 		os.Exit(1)
 	}
@@ -75,8 +92,28 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := a.Run(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "chatterbox:", err)
+
+	if uiWin == nil {
+		if err := a.Run(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "chatterbox:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	defer uiWin.Destroy()
+	uiWin.Append("info", "话痨已就绪,等待语音…(按 Esc 或关闭窗口退出)")
+	runDone := make(chan struct{})
+	var appErr error
+	go func() {
+		appErr = a.Run(ctx)
+		close(runDone)
+		uiWin.Quit()
+	}()
+	_ = uiWin.Run() // 主线程:窗口事件循环
+	stop()
+	<-runDone
+	if appErr != nil {
+		fmt.Fprintln(os.Stderr, "chatterbox:", appErr)
 		os.Exit(1)
 	}
 }
