@@ -1,6 +1,6 @@
 #version 450
 // Stage 0 取画面转换:按裁剪区取源画面并双线性降采样到目标尺寸,输出 RGBA8。
-// push constant 布局与 internal/capture 的 pushParams(24 字节)一致。
+// push constant 布局与 internal/capture 的 pushParams(28 字节)一致。
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -11,6 +11,7 @@ layout(push_constant) uniform Params {
     vec4 srcRect; // 源裁剪区:x, y, w, h(源像素坐标)
     uint dstW;
     uint dstH;
+    uint flip;    // 非 0:裁剪区旋转 180°(Frame 每眼画面在扫描输出里是倒的)
 } pc;
 
 void main() {
@@ -20,6 +21,9 @@ void main() {
     }
     // 输出像素中心 → 源裁剪区内坐标(以源像素中心为 0.5)
     vec2 uv = (vec2(d) + 0.5) / vec2(pc.dstW, pc.dstH);
+    if (pc.flip != 0u) {
+        uv = 1.0 - uv;
+    }
     vec2 sp = pc.srcRect.xy + uv * pc.srcRect.zw;
     // 手动双线性(texelFetch 不做过滤)
     vec2 p = sp - 0.5;

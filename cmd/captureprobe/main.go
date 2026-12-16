@@ -20,10 +20,11 @@ func main() {
 	card := flag.String("card", "", "DRM 设备节点(默认自动找 /dev/dri/cardN)")
 	eye := flag.String("eye", "none", "裁剪:left / right / none(整幅)")
 	maxW := flag.Int("max", 1024, "输出最大宽度(像素)")
+	flip := flag.Bool("flip", false, "把裁剪的画面旋转 180°(Frame 每眼画面是倒的,单眼裁剪时打开)")
 	out := flag.String("out", "capture.png", "输出 PNG 路径")
 	flag.Parse()
 
-	c, err := capture.New(capture.Config{CardPath: *card, MaxWidth: *maxW})
+	c, err := capture.New(capture.Config{CardPath: *card, MaxWidth: *maxW, Flip180: *flip})
 	if err != nil {
 		fatal(err)
 	}

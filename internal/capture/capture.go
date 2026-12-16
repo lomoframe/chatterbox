@@ -39,6 +39,9 @@ type Config struct {
 	Crop image.Rectangle
 	// MaxWidth 是输出图的最大宽度(像素);0 = 默认 1024。高度按裁剪区比例缩放。
 	MaxWidth int
+	// Flip180 为 true 时把裁剪区旋转 180° 采样(Steam Frame 每眼画面在扫描
+	// 输出里是倒置的,单眼裁剪时应打开)。
+	Flip180 bool
 }
 
 // Frame 是一帧已降采样的静帧。
@@ -48,13 +51,14 @@ type Frame struct {
 	Pix    []byte // RGBA8,行主序,长度 = Width*Height*4
 }
 
-// pushParams 与 shaders/crop.comp 的 push_constant 布局一致(24 字节)。
+// pushParams 与 shaders/crop.comp 的 push_constant 布局一致(28 字节)。
 type pushParams struct {
 	srcX, srcY, srcW, srcH float32
 	dstW, dstH             uint32
+	flip                   uint32
 }
 
-const pushSize = 24
+const pushSize = 28
 
 func (p pushParams) bytes() []byte {
 	b := make([]byte, pushSize)
@@ -64,6 +68,7 @@ func (p pushParams) bytes() []byte {
 	binary.LittleEndian.PutUint32(b[12:], math.Float32bits(p.srcH))
 	binary.LittleEndian.PutUint32(b[16:], p.dstW)
 	binary.LittleEndian.PutUint32(b[20:], p.dstH)
+	binary.LittleEndian.PutUint32(b[24:], p.flip)
 	return b
 }
 
@@ -202,10 +207,15 @@ func (c *Capturer) Grab() (*Frame, error) {
 		return nil, fmt.Errorf("裁剪区 %v 与源画面 %dx%d 没有交集", c.cfg.Crop, exp.Width, exp.Height)
 	}
 	dw, dh := dstSize(rect.Dx(), rect.Dy(), c.cfg.MaxWidth)
+	var flip uint32
+	if c.cfg.Flip180 {
+		flip = 1
+	}
 	push := pushParams{
 		srcX: float32(rect.Min.X), srcY: float32(rect.Min.Y),
 		srcW: float32(rect.Dx()), srcH: float32(rect.Dy()),
 		dstW: uint32(dw), dstH: uint32(dh),
+		flip: flip,
 	}.bytes()
 	pix, err := c.dev.Run(c.pipe, img, push, (dw+7)/8, (dh+7)/8, dw*dh*4)
 	if err != nil {

@@ -40,7 +40,7 @@ func TestDstSize(t *testing.T) {
 }
 
 func TestPushParams(t *testing.T) {
-	b := pushParams{srcX: 1, srcY: 2, srcW: 100, srcH: 50, dstW: 64, dstH: 32}.bytes()
+	b := pushParams{srcX: 1, srcY: 2, srcW: 100, srcH: 50, dstW: 64, dstH: 32, flip: 1}.bytes()
 	if len(b) != pushSize {
 		t.Fatalf("push 长度 %d,期望 %d", len(b), pushSize)
 	}
@@ -56,6 +56,7 @@ func TestPushParams(t *testing.T) {
 	check("srcH", 12, math.Float32bits(50))
 	check("dstW", 16, 64)
 	check("dstH", 20, 32)
+	check("flip", 24, 1)
 }
 
 // ---- udmabuf 测试辅助:无需权限创建 linear dmabuf(真机/特权路径之外的本地验证) ----
@@ -212,6 +213,24 @@ func TestVulkanShaderDMABuf(t *testing.T) {
 				got := int(out[oi+ch])
 				if got < want-1 || got > want+1 {
 					t.Fatalf("down 像素 (%d,%d) 通道 %d: got %d,2×2 平均 %d", x, y, ch, got, want)
+				}
+			}
+		}
+	}
+
+	// (d) 180° 翻转:1:1 整幅 + flip=1 → 输出 (x,y) 等于输入 (w-1-x, h-1-y)
+	push = pushParams{srcX: 0, srcY: 0, srcW: w, srcH: h, dstW: w, dstH: h, flip: 1}.bytes()
+	out, err = dev.Run(pipe, img, push, (w+7)/8, (h+7)/8, w*h*4)
+	if err != nil {
+		t.Fatalf("Run(flip): %v", err)
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			si := (h-1-y)*pitch + (w-1-x)*4
+			oi := (y*w + x) * 4
+			for ch := 0; ch < 3; ch++ {
+				if out[oi+ch] != data[si+ch] {
+					t.Fatalf("flip 像素 (%d,%d) 通道 %d: got %d want %d", x, y, ch, out[oi+ch], data[si+ch])
 				}
 			}
 		}
