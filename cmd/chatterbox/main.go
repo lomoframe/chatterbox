@@ -37,7 +37,7 @@ func main() {
 	omniBase := flag.String("omni-base", omni.DefaultBaseURL, "Ollama 地址")
 	omniModel := flag.String("omni-model", omni.DefaultModel, "多模态模型(qwen4)")
 	omniThink := flag.Bool("omni-think", false, "开启 thinking(慢,默认关)")
-	omniMaxTok := flag.Int("omni-max-tokens", 0, "回复 token 上限(num_predict;0 = 用默认 200)")
+	omniMaxTok := flag.Int("omni-max-tokens", 0, "回复 token 上限(num_predict;0 = 用默认 300)")
 
 	asrDef := asr.DefaultConfig()
 	asrLib := flag.String("asr-lib", asrDef.LibPath, "ASR 的 onnxruntime 动态库路径")

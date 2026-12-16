@@ -31,7 +31,7 @@ const (
 	maxHistory = 6     // 保留最近多少条文本回合(3 轮)
 )
 
-const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:简短,一般 1~2 句、尽量不超过 40 个字;不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
+const defaultSystemPrompt = `你是「话痨」,一个陪伴用户的 VR AI 伙伴。用户会通过语音向你提问或聊天,同时会附上用户当前看到的画面截图。请结合画面,用简体中文口语化地回答:默认简短,一般 1~2 句、40 字左右;用户要求详细说明或问题确实需要时可以适当展开,但不要啰嗦。不要用 markdown、列表、表情符号。不要复述用户的原话,直接回答问题。回答会被直接朗读出来。`
 
 // Config 是主对话环的配置(各子项 0 值使用各自默认)。
 type Config struct {
@@ -106,7 +106,7 @@ func New(cfg Config) (*App, error) {
 		}
 	}
 	if cfg.Omni.MaxTokens == 0 {
-		cfg.Omni.MaxTokens = 200 // 限制回复长度,避免长篇大论拖慢语音播报
+		cfg.Omni.MaxTokens = 300 // 给较长回复留空间,同时避免跑飞太长拖慢语音播报
 	}
 	system := cfg.SystemPrompt
 	if system == "" {
