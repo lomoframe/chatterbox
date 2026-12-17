@@ -308,6 +308,12 @@ func (o *Ops) setPending(label string, run func() (string, error)) {
 	o.mu.Unlock()
 }
 
+// SetPending 挂起一个需要用户语音确认的操作(Run 在 ConfirmPending 时执行)。
+// 供其它技能模块(例如动态技能创建/删除)复用同一套确认流程。
+func (o *Ops) SetPending(label string, run func() (string, error)) {
+	o.setPending(label, run)
+}
+
 // PendingLabel 返回等待用户确认的操作描述;没有则返回空串。
 func (o *Ops) PendingLabel() string {
 	o.mu.Lock()

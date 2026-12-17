@@ -55,6 +55,22 @@ func (r *Registry) Register(d Def) error {
 	return nil
 }
 
+// Unregister 移除一个技能(不存在时忽略)。
+func (r *Registry) Unregister(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.defs[name]; !ok {
+		return
+	}
+	delete(r.defs, name)
+	for i, n := range r.order {
+		if n == name {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			break
+		}
+	}
+}
+
 // Names 返回已注册的技能名(按注册顺序)。
 func (r *Registry) Names() []string {
 	r.mu.RLock()

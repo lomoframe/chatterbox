@@ -21,6 +21,7 @@ import (
 
 	"chatterbox/internal/asr"
 	"chatterbox/internal/capture"
+	"chatterbox/internal/dynskill"
 	"chatterbox/internal/input"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/ops"
@@ -50,8 +51,9 @@ type Config struct {
 	Player pipe.PlayerConfig
 	VAD    VADConfig
 
-	SystemPrompt string // 覆盖默认 system prompt
-	Once         bool   // 处理完第一句语音就退出(验证用)
+	SystemPrompt     string // 覆盖默认 system prompt
+	CustomSkillsFile string // 自定义组合技能持久化文件;空 = 默认位置
+	Once             bool   // 处理完第一句语音就退出(验证用)
 	// OnText 在对话进展时被调用(kind:"heard" 识别结果 / "reply" 回复),供 UI 显示。
 	OnText func(kind, text string)
 }
@@ -185,6 +187,16 @@ func New(cfg Config) (*App, error) {
 	}
 	// 通用界面点击:截图 → 视觉定位 → 鼠标点击。
 	if err := a.registerClickSkill(); err != nil {
+		return nil, err
+	}
+	// 动态组合技能:模型可创建/删除自定义宏技能(确认后持久化)。
+	dyn := dynskill.New(dynskill.Config{
+		File: cfg.CustomSkillsFile,
+		Confirm: func(label string, run func() (string, error)) {
+			a.ops.SetPending(label, run)
+		},
+	})
+	if err := dyn.Register(a.skills); err != nil {
 		return nil, err
 	}
 	var err error

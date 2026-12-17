@@ -11,10 +11,10 @@ import (
 	"chatterbox/internal/ops"
 )
 
-const confirmJudgePrompt = `你是语音助手的意图判断器。助手刚刚向用户确认是否执行一个关闭操作。
+const confirmJudgePrompt = `你是语音助手的意图判断器。助手刚刚向用户确认是否执行一个操作。
 请只根据用户回答判断意图,只输出一个英文词,不要解释、不要标点:
-confirm = 用户同意执行关闭
-cancel = 用户拒绝或取消关闭
+confirm = 用户同意执行操作
+cancel = 用户拒绝或取消操作
 other = 其它情况(包括用户拒绝的同时提出新请求,或内容与确认无关)`
 
 // judgeConfirmation 让对话模型判断用户对关闭确认问题的回答。
