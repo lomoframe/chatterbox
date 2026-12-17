@@ -1,10 +1,12 @@
 //go:build linux && (amd64 || arm64) && cgo
 
-// Package input 提供 X11 屏幕捕获与鼠标点击(XTest)。
+// Package input 提供 X11 截图与鼠标点击(XTest)。
 //
-// 用于通用界面操作:先抓取当前 X11 屏幕让模型定位元素,再用 XTest 注入真实
-// 鼠标点击。libXtst 用 dlopen 在运行时加载(交叉编译 sysroot 里没有该库时也能
-// 构建),优先系统库,其次 ~/.local/lib/chatterbox/libXtst.so.6。
+// 用于通用界面操作:抓取当前前台 X11 窗口(Chrome/2D 应用)让模型定位元素,
+// 再用 XTest 注入真实鼠标点击。SteamVR/gamescope 的 root window 上没有合成像素、
+// XGetImage(root) 也可能 BadMatch,所以优先抓顶层窗口而不是 root。
+// libXtst 用 dlopen 在运行时加载(交叉编译 sysroot 里没有该库时也能构建),
+// 优先系统库,其次 ~/.local/lib/chatterbox/libXtst.so.6。
 package input
 
 /*
@@ -14,6 +16,7 @@ package input
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 typedef int (*xtest_motion_fn)(Display*, int, int, int, unsigned long);
@@ -24,6 +27,13 @@ static void* xtst_handle = NULL;
 static xtest_motion_fn xtest_motion = NULL;
 static xtest_button_fn xtest_button = NULL;
 static xtest_query_fn xtest_query = NULL;
+static volatile int cb_xerr_code = 0;
+
+static int cb_xerr_handler(Display* d, XErrorEvent* e) {
+	(void)d;
+	cb_xerr_code = e->error_code;
+	return 0;
+}
 
 static int cb_load_xtst(void) {
 	if (xtest_motion != NULL && xtest_button != NULL) {
@@ -69,30 +79,69 @@ static unsigned char cb_scale_channel(unsigned long v, int bits) {
 	return (unsigned char)(v * 255UL / max);
 }
 
-// cb_capture_screen 把 X11 root window 抓成 RGBA8;返回 0 成功,输出缓冲由
-// cb_free 释放。错误码:1 打开 display 失败,2 查窗口属性失败,3 XGetImage 失败,
-// 4 像素格式不支持。
-static int cb_capture_screen(unsigned char** out, int* outw, int* outh) {
-	Display* d = XOpenDisplay(NULL);
-	if (!d) return 1;
-	Window root = DefaultRootWindow(d);
+// cb_active_window 取 _NET_ACTIVE_WINDOW,没有则用输入焦点所在顶层窗口。
+static Window cb_active_window(Display* d, Window root) {
+	Atom prop = XInternAtom(d, "_NET_ACTIVE_WINDOW", True);
+	if (prop != None) {
+		Atom actual = None;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = NULL;
+		if (XGetWindowProperty(d, root, prop, 0, 1, False, AnyPropertyType,
+				&actual, &format, &n, &after, &data) == Success && data) {
+			Window w = 0;
+			if (format == 32 && n >= 1) w = (Window)(*(unsigned long*)data);
+			XFree(data);
+			if (w != 0 && w != root) return w;
+		}
+	}
+	Window focus = 0;
+	int revert = 0;
+	XGetInputFocus(d, &focus, &revert);
+	if (focus == None || focus == PointerRoot || focus == root) return 0;
+	Window w = focus;
+	for (int i = 0; i < 32; i++) {
+		Window r, p, *ch = NULL;
+		unsigned int n = 0;
+		if (!XQueryTree(d, w, &r, &p, &ch, &n)) return 0;
+		if (ch) XFree(ch);
+		if (p == root) return w;
+		if (p == 0) return 0;
+		w = p;
+	}
+	return 0;
+}
+
+static int cb_abs_xy(Display* d, Window root, Window w, int* ax, int* ay) {
+	Window child = 0;
+	int rx = 0, ry = 0;
+	if (!XTranslateCoordinates(d, w, root, 0, 0, &rx, &ry, &child)) return -1;
+	*ax = rx;
+	*ay = ry;
+	return 0;
+}
+
+// cb_try_capture 抓一个窗口;require_nonzero=1 时跳过全黑窗口(GPU 直绘窗口
+// 在 X11 里读出来是黑的)。
+static int cb_try_capture(Display* d, Window root, Window w, int require_nonzero,
+		unsigned char** out, int* outw, int* outh, int* outx, int* outy) {
 	XWindowAttributes attr;
-	if (!XGetWindowAttributes(d, root, &attr)) {
-		XCloseDisplay(d);
-		return 2;
+	if (!XGetWindowAttributes(d, w, &attr)) return 0;
+	if (attr.map_state != IsViewable || attr.width < 8 || attr.height < 8) return 0;
+	cb_xerr_code = 0;
+	XImage* img = XGetImage(d, w, 0, 0, attr.width, attr.height, AllPlanes, ZPixmap);
+	XSync(d, False);
+	if (!img || cb_xerr_code != 0) {
+		if (img) XDestroyImage(img);
+		return 0;
 	}
-	XImage* img = XGetImage(d, root, 0, 0, attr.width, attr.height, AllPlanes, ZPixmap);
-	if (!img) {
-		XCloseDisplay(d);
-		return 3;
-	}
-	int w = img->width;
-	int h = img->height;
-	unsigned char* pix = (unsigned char*)malloc((size_t)w * h * 4);
+	int wd = img->width;
+	int ht = img->height;
+	size_t npx = (size_t)wd * (size_t)ht;
+	unsigned char* pix = (unsigned char*)malloc(npx * 4);
 	if (!pix) {
 		XDestroyImage(img);
-		XCloseDisplay(d);
-		return 4;
+		return 0;
 	}
 	int rs, rb, gs, gb, bs, bb;
 	cb_mask_info(img->red_mask, &rs, &rb);
@@ -101,25 +150,101 @@ static int cb_capture_screen(unsigned char** out, int* outw, int* outh) {
 	if (rb == 0 || gb == 0 || bb == 0) {
 		free(pix);
 		XDestroyImage(img);
-		XCloseDisplay(d);
-		return 4;
+		return 0;
 	}
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
+	size_t nonzero = 0;
+	for (int y = 0; y < ht; y++) {
+		for (int x = 0; x < wd; x++) {
 			unsigned long p = XGetPixel(img, x, y);
-			size_t i = ((size_t)y * w + x) * 4;
-			pix[i+0] = cb_scale_channel((p & img->red_mask) >> rs, rb);
-			pix[i+1] = cb_scale_channel((p & img->green_mask) >> gs, gb);
-			pix[i+2] = cb_scale_channel((p & img->blue_mask) >> bs, bb);
+			size_t i = ((size_t)y * (size_t)wd + (size_t)x) * 4;
+			unsigned char r = cb_scale_channel((p & img->red_mask) >> rs, rb);
+			unsigned char g = cb_scale_channel((p & img->green_mask) >> gs, gb);
+			unsigned char b = cb_scale_channel((p & img->blue_mask) >> bs, bb);
+			pix[i+0] = r;
+			pix[i+1] = g;
+			pix[i+2] = b;
 			pix[i+3] = 255;
+			if (r || g || b) nonzero++;
 		}
 	}
 	XDestroyImage(img);
-	XCloseDisplay(d);
+	if (require_nonzero && nonzero == 0) {
+		free(pix);
+		return 0;
+	}
+	int ax = 0, ay = 0;
+	if (cb_abs_xy(d, root, w, &ax, &ay) != 0) {
+		free(pix);
+		return 0;
+	}
 	*out = pix;
-	*outw = w;
-	*outh = h;
-	return 0;
+	*outw = wd;
+	*outh = ht;
+	*outx = ax;
+	*outy = ay;
+	return 1;
+}
+
+// cb_capture_foreground 抓当前前台窗口(优先 active window,其次按面积从大到小
+// 的其他顶层窗口),都不可用时退回抓 root。输出缓冲由 cb_free 释放。
+static int cb_capture_foreground(unsigned char** out, int* outw, int* outh, int* outx, int* outy) {
+	Display* d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	XSetErrorHandler(cb_xerr_handler);
+	Window root = DefaultRootWindow(d);
+
+	Window active = cb_active_window(d, root);
+	Window rroot = 0, rparent = 0, *children = NULL;
+	unsigned int nchildren = 0;
+	XQueryTree(d, root, &rroot, &rparent, &children, &nchildren);
+
+	if (active != 0) {
+		if (cb_try_capture(d, root, active, 1, out, outw, outh, outx, outy)) {
+			if (children) XFree(children);
+			XCloseDisplay(d);
+			return 0;
+		}
+	}
+	// 其余顶层窗口按面积降序尝试
+	for (;;) {
+		Window best = 0;
+		long bestArea = -1;
+		for (unsigned int i = 0; i < nchildren; i++) {
+			Window w = children[i];
+			if (w == active) continue;
+			XWindowAttributes a;
+			if (!XGetWindowAttributes(d, w, &a)) continue;
+			if (a.map_state != IsViewable || a.width < 8 || a.height < 8) continue;
+			long area = (long)a.width * (long)a.height;
+			if (area > bestArea) {
+				bestArea = area;
+				best = w;
+			}
+		}
+		if (best == 0) break;
+		if (cb_try_capture(d, root, best, 1, out, outw, outh, outx, outy)) {
+			if (children) XFree(children);
+			XCloseDisplay(d);
+			return 0;
+		}
+		// 移出已尝试窗口
+		for (unsigned int i = 0; i < nchildren; i++) {
+			if (children[i] == best) {
+				children[i] = children[nchildren-1];
+				nchildren--;
+				break;
+			}
+		}
+	}
+	if (children) XFree(children);
+
+	// 兜底抓 root(桌面 X11/Xvfb 可用;Frame 上可能 BadMatch 或全黑)
+	if (cb_try_capture(d, root, root, 0, out, outw, outh, outx, outy)) {
+		XCloseDisplay(d);
+		return 0;
+	}
+	XCloseDisplay(d);
+	return 3;
 }
 
 static void cb_free(void* p) { free(p); }
@@ -136,8 +261,7 @@ static int cb_click(int x, int y) {
 		XCloseDisplay(d);
 		return 3;
 	}
-	int mr = xtest_motion(d, DefaultScreen(d), x, y, 0);
-	if (!mr) {
+	if (!xtest_motion(d, DefaultScreen(d), x, y, 0)) {
 		XCloseDisplay(d);
 		return 4;
 	}
@@ -188,28 +312,30 @@ import (
 
 var initOnce sync.Once
 
-// Screen 是一张 X11 屏幕截图(RGBA8)。
+// Screen 是一张 X11 窗口截图(RGBA8)及其在 root 中的位置。
 type Screen struct {
 	Width  int
 	Height int
-	Pix    []byte
+	X, Y   int    // 窗口左上角在 root 坐标里的偏移
+	Pix    []byte // RGBA8
 }
 
-// CaptureScreen 抓取 X11 root window(DISPLAY 环境变量指向的显示)。
+// CaptureScreen 抓取当前前台 X11 窗口(优先 active window,否则按面积选顶层窗口,
+// 最后退回 root window,例如 Xvfb 测试环境)。DISPLAY 环境变量决定连接哪个显示。
 func CaptureScreen() (*Screen, error) {
 	initOnce.Do(func() { C.XInitThreads() })
 	var (
-		out  *C.uchar
-		w, h C.int
+		out          *C.uchar
+		w, h, ox, oy C.int
 	)
-	code := int(C.cb_capture_screen(&out, &w, &h))
+	code := int(C.cb_capture_foreground(&out, &w, &h, &ox, &oy))
 	if code != 0 {
 		return nil, fmt.Errorf("X11 抓屏失败:%s", captureErr(code))
 	}
 	defer C.cb_free(unsafe.Pointer(out))
 	n := int(w) * int(h) * 4
 	pix := C.GoBytes(unsafe.Pointer(out), C.int(n))
-	return &Screen{Width: int(w), Height: int(h), Pix: pix}, nil
+	return &Screen{Width: int(w), Height: int(h), X: int(ox), Y: int(oy), Pix: pix}, nil
 }
 
 func captureErr(code int) string {
@@ -231,7 +357,7 @@ func (s *Screen) RGBA() *image.RGBA {
 	return &image.RGBA{Pix: s.Pix, Stride: s.Width * 4, Rect: image.Rect(0, 0, s.Width, s.Height)}
 }
 
-// Click 在 X11 屏幕坐标 (x,y) 单击鼠标左键。
+// Click 在 X11 root 坐标 (x,y) 单击鼠标左键。
 func Click(x, y int) error {
 	initOnce.Do(func() { C.XInitThreads() })
 	code := int(C.cb_click(C.int(x), C.int(y)))

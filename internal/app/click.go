@@ -129,8 +129,9 @@ func (a *App) clickTarget(ctx context.Context, target string) (string, error) {
 		} else if loc, lerr := a.locateTarget(ctx, pngBytes, target); lerr != nil {
 			a.log.Printf("X11 画面视觉定位失败: %v", lerr)
 		} else if loc.Found {
-			x := int(math.Round(loc.X * float64(s.Width-1) / 1000))
-			y := int(math.Round(loc.Y * float64(s.Height-1) / 1000))
+			relX := int(math.Round(loc.X * float64(s.Width-1) / 1000))
+			relY := int(math.Round(loc.Y * float64(s.Height-1) / 1000))
+			x, y := s.X+relX, s.Y+relY
 			if err := input.Click(x, y); err != nil {
 				return "", fmt.Errorf("点击「%s」失败: %w", target, err)
 			}
@@ -138,7 +139,7 @@ func (a *App) clickTarget(ctx context.Context, target string) (string, error) {
 			if label == "" {
 				label = target
 			}
-			a.log.Printf("点击 %q → 「%s」 X11(%d,%d) 屏幕 %dx%d", target, label, x, y, s.Width, s.Height)
+			a.log.Printf("点击 %q → 「%s」 X11(%d,%d) 窗口 %dx%d@(%d,%d)", target, label, x, y, s.Width, s.Height, s.X, s.Y)
 			return fmt.Sprintf("已点击「%s」", label), nil
 		} else {
 			a.log.Printf("X11 画面未找到 %q", target)
@@ -168,21 +169,14 @@ func (a *App) clickTarget(ctx context.Context, target string) (string, error) {
 	return fmt.Sprintf("已点击「%s」", label), nil
 }
 
-// clickVR 把 VR 眼图上的归一化坐标映射到 X11 屏幕并尝试用 XTest 点击。
-// (SteamVR 面板坐标映射的进一步校准见后续真机验证。)
-func (a *App) clickVR(loc locateResult, screen *input.Screen) error {
-	if screen == nil {
-		s, err := input.CaptureScreen()
-		if err != nil {
-			return fmt.Errorf("VR 画面已定位但无法获取 X11 屏幕: %w", err)
-		}
-		screen = s
+// clickVR 处理 X11 窗口里找不到、但 VR 眼图里能识别到的目标。
+// 目前 VR 原生界面(SteamVR dashboard/游戏库卡片等)没有可用的输入注入通道;
+// X11 里可见的 2D 窗口(如 Chrome)已经在前面用窗口截图 + XTest 精确点击。
+func (a *App) clickVR(loc locateResult, _ *input.Screen) error {
+	label := strings.TrimSpace(loc.Label)
+	if label == "" {
+		label = "目标"
 	}
-	x := int(math.Round(loc.X * float64(screen.Width-1) / 1000))
-	y := int(math.Round(loc.Y * float64(screen.Height-1) / 1000))
-	if err := input.Click(x, y); err != nil {
-		return fmt.Errorf("VR 画面点击失败: %w", err)
-	}
-	a.log.Printf("VR 画面点击「%s」→ 线性映射 X11(%d,%d) 屏幕 %dx%d", loc.Label, x, y, screen.Width, screen.Height)
-	return nil
+	a.log.Printf("VR 眼图识别到「%s」(%.0f,%.0f),但不在 X11 窗口中,无法注入点击", label, loc.X, loc.Y)
+	return fmt.Errorf("在 VR 画面识别到「%s」,但它是 SteamVR 原生界面,当前还不支持点击 VR 内部界面", label)
 }

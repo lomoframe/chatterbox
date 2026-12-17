@@ -58,7 +58,7 @@ func main() {
 		if err := os.WriteFile(*shotPath, encodePNG(s.RGBA(), 0), 0o644); err != nil {
 			fatal(err)
 		}
-		fmt.Printf("X11 截图 %dx%d → %s\n", s.Width, s.Height, *shotPath)
+		fmt.Printf("X11 截图 %dx%d@(%d,%d) → %s\n", s.Width, s.Height, s.X, s.Y, *shotPath)
 		return
 	}
 	if *clickAt != "" {
@@ -133,6 +133,10 @@ func main() {
 	if r.Found {
 		x := int(math.Round(r.X * float64(origW-1) / 1000))
 		y := int(math.Round(r.Y * float64(origH-1) / 1000))
+		if screen != nil {
+			x += screen.X
+			y += screen.Y
+		}
 		fmt.Printf("换算像素坐标:(%d,%d) / %dx%d\n", x, y, origW, origH)
 		if *clickTarget != "" && screen != nil {
 			if err := input.Click(x, y); err != nil {
