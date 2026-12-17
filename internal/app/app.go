@@ -306,9 +306,9 @@ func (a *App) drainMic() {
 	a.vad.Reset()
 }
 
-// handlePending 处理上一轮挂起的关闭确认:用户确认则执行,取消则放弃,
-// 未明确表态则取消并继续正常对话。
-func (a *App) handlePending(heard string) (string, bool) {
+// handlePending 处理上一轮挂起的关闭确认:由对话模型判断用户是确认、取消
+// 还是其它意图;确认则执行,取消则放弃,其它则取消并继续正常对话。
+func (a *App) handlePending(ctx context.Context, heard string) (string, bool) {
 	if a.ops == nil {
 		return "", false
 	}
@@ -316,7 +316,13 @@ func (a *App) handlePending(heard string) (string, bool) {
 	if label == "" {
 		return "", false
 	}
-	switch a.ops.ClassifyConfirmation(heard) {
+	res, err := a.judgeConfirmation(ctx, label, heard)
+	if err != nil {
+		a.log.Printf("判断确认意图失败: %v;取消 %s", err, label)
+		a.ops.CancelPending()
+		return "", false
+	}
+	switch res {
 	case ops.ConfirmYes:
 		out, err := a.ops.ConfirmPending()
 		if err != nil {
@@ -399,7 +405,7 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	//    - 模型输出技能调用(JSON)时执行技能,把结果回给模型继续生成最终回复
 	//    - 模型偶发会复述用户原话(纯复读或“原话+回答”),纯复读时换更严提示重试一次
 	var reply string
-	if r, done := a.handlePending(heard); done {
+	if r, done := a.handlePending(ctx, heard); done {
 		reply = r
 		a.log.Printf("确认回复:%s", reply)
 	} else {

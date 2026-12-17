@@ -56,7 +56,7 @@ type pendingOp struct {
 	run   func() (string, error)
 }
 
-// ConfirmResult 是对用户确认语句的分类结果。
+// ConfirmResult 是模型对用户确认语句的判断结果。
 type ConfirmResult int
 
 const (
@@ -262,49 +262,6 @@ func (o *Ops) CancelPending() string {
 		return ""
 	}
 	return p.label
-}
-
-// ClassifyConfirmation 用简单关键词判断用户是否确认/取消挂起操作。
-func (o *Ops) ClassifyConfirmation(text string) ConfirmResult {
-	s := strings.ToLower(strings.TrimSpace(text))
-	if s == "" {
-		return ConfirmUnknown
-	}
-	// 去掉空白和标点,方便匹配“好的,关吧”“取消。”这类短句
-	clean := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
-			return -1
-		}
-		return r
-	}, s)
-	// 去掉口语语气词/填充词:“就是啊”“好嘞”“对呀”等
-	core := strings.NewReplacer(
-		"就是", "是", "那就", "", "就", "",
-		"啊", "", "呀", "", "呢", "", "吧", "", "嘛", "", "啦", "", "哦", "", "嘞", "", "的", "",
-	).Replace(clean)
-
-	noWords := []string{"取消", "不用", "不要", "别关", "先别", "算了", "不关", "不是", "不对", "不确认", "不行", "不可以", "不好", "不必", "不了", "没有", "没了", "否", "no", "cancel", "nope", "stop"}
-	for _, w := range noWords {
-		if strings.Contains(clean, w) || strings.Contains(core, w) {
-			return ConfirmNo
-		}
-	}
-	// 单个字的肯定词要求其它内容不多,避免把“你好”误判成确认
-	shortYes := map[string]bool{"关": true, "好": true, "行": true, "是": true, "对": true, "嗯": true, "嗯嗯": true, "中": true}
-	if shortYes[core] || shortYes[clean] {
-		return ConfirmYes
-	}
-	yesWords := []string{
-		"确认", "确定", "是的", "好的", "好吧", "可以", "行吧", "没问题", "当然", "必须",
-		"关吧", "关掉", "关闭", "关了", "关上", "关一下", "执行吧",
-		"yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "of course", "go ahead", "do it",
-	}
-	for _, w := range yesWords {
-		if strings.Contains(clean, w) || strings.Contains(core, w) {
-			return ConfirmYes
-		}
-	}
-	return ConfirmUnknown
 }
 
 // ---- 桌面程序 ----
