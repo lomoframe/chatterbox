@@ -63,6 +63,7 @@ var allowedStepTools = map[string]bool{
 	"open_url":     true,
 	"search_web":   true,
 	"click":        true,
+	"type_text":    true,
 	"set_language": true,
 }
 
@@ -72,6 +73,7 @@ var requiredStepArg = map[string]string{
 	"open_url":     "url",
 	"search_web":   "query",
 	"click":        "target",
+	"type_text":    "text",
 	"set_language": "language",
 }
 
@@ -125,7 +127,7 @@ func (m *Manager) Register(r *skill.Registry) error {
 	defs := []skill.Def{
 		{
 			Name:        "create_skill",
-			Description: "新增/创建自定义组合技能(宏),把已有操作串成一个常用流程。用户说“创建一个技能/新增技能/以后我说XX就帮我做YY”时调用。步骤 arguments 用 {{参数名}} 引用参数;允许的步骤工具: open_app, open_game, open_url, search_web, click, set_language(close_app/close_game 需要单独确认,不能放进组合)。创建前需要用户确认,确认后立即持久化生效。示例: 用户说“创建一个技能,以后我说B站搜XX就打开B站搜索”,则 name=bilibili_search, description=\"打开哔哩哔哩并搜索指定内容\", params={\"query\":\"搜索内容\"}, steps=[{\"tool\":\"open_url\",\"arguments\":{\"url\":\"https://www.bilibili.com\"}},{\"tool\":\"search_web\",\"arguments\":{\"query\":\"{{query}}\"}}]。",
+			Description: "新增/创建自定义组合技能(宏),把已有操作串成一个常用流程。用户说“创建一个技能/新增技能/以后我说XX就帮我做YY”时调用。步骤 arguments 用 {{参数名}} 引用参数;允许的步骤工具: open_app, open_game, open_url, search_web, click, type_text, set_language(close_app/close_game 需要单独确认,不能放进组合)。创建前需要用户确认,确认后立即持久化生效。示例: 用户说“创建一个技能,以后我说B站搜XX就打开B站搜索”,则 name=bilibili_search, description=\"打开哔哩哔哩并搜索指定内容\", params={\"query\":\"搜索内容\"}, steps=[{\"tool\":\"open_url\",\"arguments\":{\"url\":\"https://www.bilibili.com\"}},{\"tool\":\"search_web\",\"arguments\":{\"query\":\"{{query}}\"}}]。",
 			Params:      `{"name":"<英文小写工具名,如 bilibili_search>","description":"<何时使用的中文说明>","params":{"<参数名>":"<参数说明>"},"steps":[{"tool":"<允许的工具名>","arguments":{...}}]}`,
 			Run:         m.handleCreate,
 		},
@@ -238,7 +240,7 @@ func validateMacro(mac *macro) error {
 			if st.Tool == "close_app" || st.Tool == "close_game" {
 				return fmt.Errorf("第 %d 步: %s 需要单独语音确认,暂不支持放进组合技能", i+1, st.Tool)
 			}
-			return fmt.Errorf("第 %d 步: 不支持的工具 %q(允许: open_app, open_game, open_url, search_web, click, set_language)", i+1, st.Tool)
+			return fmt.Errorf("第 %d 步: 不支持的工具 %q(允许: open_app, open_game, open_url, search_web, click, type_text, set_language)", i+1, st.Tool)
 		}
 		if st.Arguments == nil {
 			st.Arguments = map[string]any{}

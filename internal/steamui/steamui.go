@@ -288,6 +288,176 @@ func (c *Client) Click(ctx context.Context, target string) (Result, error) {
 	}, nil
 }
 
+// TypeResult 是一次成功文本输入的结果。
+type TypeResult struct {
+	OverlayKey string
+	PageTitle  string
+	Visible    bool
+	Tag        string
+	Label      string
+}
+
+// TypeText 在当前有焦点的 SteamVR GamepadUI 输入框里输入文字;submit=true 时再按回车。
+func (c *Client) TypeText(ctx context.Context, text string, submit bool) (TypeResult, error) {
+	if text == "" {
+		return TypeResult{}, fmt.Errorf("缺少要输入的文字")
+	}
+	targets, err := c.Targets(ctx)
+	if err != nil {
+		return TypeResult{}, err
+	}
+	if len(targets) == 0 {
+		return TypeResult{}, ErrNoTargets
+	}
+	type candidate struct {
+		target Target
+		res    TypeResult
+		score  int
+	}
+	var (
+		best    *candidate
+		lastErr error
+		okPages int
+	)
+	for _, t := range targets {
+		raw, err := c.eval(ctx, t.WebSocketURL, editableExpr())
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		okPages++
+		var fr findResult
+		if err := json.Unmarshal([]byte(raw), &fr); err != nil {
+			lastErr = err
+			continue
+		}
+		if !fr.Found {
+			continue
+		}
+		score := 10
+		if fr.Visible {
+			score += 200
+		}
+		if t.OverlayKey == "valve.steam.gamepadui.main" {
+			score += 10
+		}
+		if best == nil || score > best.score {
+			best = &candidate{
+				target: t,
+				res: TypeResult{
+					OverlayKey: t.OverlayKey,
+					PageTitle:  t.Title,
+					Visible:    fr.Visible,
+					Tag:        fr.Tag,
+					Label:      fr.Label,
+				},
+				score: score,
+			}
+		}
+	}
+	if okPages == 0 && lastErr != nil {
+		return TypeResult{}, fmt.Errorf("CDP 连接失败: %w", lastErr)
+	}
+	if best == nil {
+		return TypeResult{}, ErrNotFound
+	}
+	raw, err := c.eval(ctx, best.target.WebSocketURL, typeExpr(text, submit))
+	if err != nil {
+		return TypeResult{}, fmt.Errorf("CDP 输入失败: %w", err)
+	}
+	var tr findResult
+	if err := json.Unmarshal([]byte(raw), &tr); err != nil {
+		return TypeResult{}, fmt.Errorf("解析输入结果: %w", err)
+	}
+	if !tr.Found {
+		return TypeResult{}, ErrNotFound
+	}
+	out := best.res
+	out.Visible = tr.Visible
+	out.Tag = tr.Tag
+	if tr.Label != "" {
+		out.Label = tr.Label
+	}
+	return out, nil
+}
+
+func editableExpr() string {
+	return `(function(){
+		const isEd = function(el){
+			if (!el) return false;
+			const tag = (el.tagName || "").toUpperCase();
+			if (tag === "INPUT") {
+				const t = (el.getAttribute("type") || "text").toLowerCase();
+				if (["button","submit","reset","checkbox","radio","file","range","color","hidden","image"].indexOf(t) >= 0) return false;
+				if (el.disabled || el.readOnly) return false;
+				return true;
+			}
+			if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+			return el.isContentEditable === true;
+		};
+		const el = isEd(document.activeElement) ? document.activeElement : null;
+		const visible = document.visibilityState === "visible";
+		if (!el) return JSON.stringify({found:false, visible:visible});
+		const label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || el.id || "";
+		return JSON.stringify({found:true, visible:visible, tag:el.tagName, label:String(label).slice(0,100)});
+	})()`
+}
+
+func typeExpr(text string, submit bool) string {
+	sub := "false"
+	if submit {
+		sub = "true"
+	}
+	return `(function(){
+		const text = ` + quoteJS(text) + `;
+		const submit = ` + sub + `;
+		const isEd = function(el){
+			if (!el) return false;
+			const tag = (el.tagName || "").toUpperCase();
+			if (tag === "INPUT") {
+				const t = (el.getAttribute("type") || "text").toLowerCase();
+				if (["button","submit","reset","checkbox","radio","file","range","color","hidden","image"].indexOf(t) >= 0) return false;
+				if (el.disabled || el.readOnly) return false;
+				return true;
+			}
+			if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+			return el.isContentEditable === true;
+		};
+		const el = isEd(document.activeElement) ? document.activeElement : null;
+		const visible = document.visibilityState === "visible";
+		if (!el) return JSON.stringify({found:false, visible:visible});
+		el.focus();
+		const tag = (el.tagName || "").toUpperCase();
+		const label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || el.id || "";
+		if (tag === "INPUT" || tag === "TEXTAREA") {
+			const proto = tag === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+			const desc = Object.getOwnPropertyDescriptor(proto, "value");
+			const setter = desc && desc.set ? desc.set : function(v) { el.value = v; };
+			const cur = el.value || "";
+			const start = (typeof el.selectionStart === "number") ? el.selectionStart : cur.length;
+			const end = (typeof el.selectionEnd === "number") ? el.selectionEnd : cur.length;
+			const nv = cur.slice(0, start) + text + cur.slice(end);
+			setter.call(el, nv);
+			try { el.selectionStart = el.selectionEnd = start + text.length; } catch (e) {}
+			el.dispatchEvent(new InputEvent("input", {bubbles:true, inputType:"insertText", data:text}));
+			el.dispatchEvent(new Event("change", {bubbles:true}));
+		} else {
+			let ok = false;
+			try { ok = document.execCommand("insertText", false, text); } catch (e) {}
+			if (!ok) {
+				el.textContent = (el.textContent || "") + text;
+				el.dispatchEvent(new InputEvent("input", {bubbles:true, inputType:"insertText", data:text}));
+			}
+		}
+		if (submit) {
+			for (const type of ["keydown", "keyup"]) {
+				el.dispatchEvent(new KeyboardEvent(type, {key:"Enter", code:"Enter", keyCode:13, which:13, bubbles:true, cancelable:true}));
+			}
+		}
+		return JSON.stringify({found:true, visible:visible, tag:el.tagName, label:String(label).slice(0,100)});
+	})()`
+}
+
 type findResult struct {
 	Found   bool      `json:"found"`
 	Clicked bool      `json:"clicked"`

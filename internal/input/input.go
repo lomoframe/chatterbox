@@ -21,11 +21,13 @@ package input
 
 typedef int (*xtest_motion_fn)(Display*, int, int, int, unsigned long);
 typedef int (*xtest_button_fn)(Display*, unsigned int, int, unsigned long);
+typedef int (*xtest_key_fn)(Display*, unsigned int, int, unsigned long);
 typedef int (*xtest_query_fn)(Display*, int*, int*, int*, int*);
 
 static void* xtst_handle = NULL;
 static xtest_motion_fn xtest_motion = NULL;
 static xtest_button_fn xtest_button = NULL;
+static xtest_key_fn xtest_key = NULL;
 static xtest_query_fn xtest_query = NULL;
 static volatile int cb_xerr_code = 0;
 
@@ -36,7 +38,7 @@ static int cb_xerr_handler(Display* d, XErrorEvent* e) {
 }
 
 static int cb_load_xtst(void) {
-	if (xtest_motion != NULL && xtest_button != NULL) {
+	if (xtest_motion != NULL && xtest_button != NULL && xtest_key != NULL) {
 		return 0;
 	}
 	void* h = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
@@ -52,11 +54,13 @@ static int cb_load_xtst(void) {
 	if (!h) return -1;
 	xtest_motion = (xtest_motion_fn)dlsym(h, "XTestFakeMotionEvent");
 	xtest_button = (xtest_button_fn)dlsym(h, "XTestFakeButtonEvent");
+	xtest_key = (xtest_key_fn)dlsym(h, "XTestFakeKeyEvent");
 	xtest_query = (xtest_query_fn)dlsym(h, "XTestQueryExtension");
-	if (!xtest_motion || !xtest_button || !xtest_query) {
+	if (!xtest_motion || !xtest_button || !xtest_key || !xtest_query) {
 		dlclose(h);
 		xtest_motion = NULL;
 		xtest_button = NULL;
+		xtest_key = NULL;
 		xtest_query = NULL;
 		return -1;
 	}
@@ -373,6 +377,100 @@ static int cb_click(int x, int y) {
 	return 0;
 }
 
+// cb_type_runes 通过临时改键位映射 + XTest 注入 Unicode 文本。
+// 返回 0 成功;1 打开 display 失败;2 libXtst 不可用;3 找不到可用键码;
+// 4 注入失败。
+static int cb_type_runes(const unsigned int* cps, int n) {
+	if (cb_load_xtst() != 0) return 2;
+	Display* d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	XSetErrorHandler(cb_xerr_handler);
+	int min_kc = 0, max_kc = 0;
+	XDisplayKeycodes(d, &min_kc, &max_kc);
+	if (max_kc <= min_kc) {
+		XCloseDisplay(d);
+		return 3;
+	}
+	int per = 0;
+	KeySym* map = XGetKeyboardMapping(d, (KeyCode)min_kc, max_kc - min_kc + 1, &per);
+	if (!map || per <= 0) {
+		if (map) XFree(map);
+		XCloseDisplay(d);
+		return 3;
+	}
+	int chosen = -1;
+	for (int kc = max_kc; kc >= min_kc; kc--) {
+		if (map[(size_t)(kc - min_kc) * (size_t)per] == NoSymbol) {
+			chosen = kc;
+			break;
+		}
+	}
+	if (chosen < 0) chosen = max_kc;
+	KeySym* old = (KeySym*)malloc((size_t)per * sizeof(KeySym));
+	KeySym* row = (KeySym*)malloc((size_t)per * sizeof(KeySym));
+	if (!old || !row) {
+		if (old) free(old);
+		if (row) free(row);
+		XFree(map);
+		XCloseDisplay(d);
+		return 4;
+	}
+	memcpy(old, &map[(size_t)(chosen - min_kc) * (size_t)per], (size_t)per * sizeof(KeySym));
+	XFree(map);
+	KeySym return_sym = XStringToKeysym("Return");
+	KeySym tab_sym = XStringToKeysym("Tab");
+	KeyCode shift_kc = XKeysymToKeycode(d, XStringToKeysym("Shift_L"));
+	for (int i = 0; i < n; i++) {
+		unsigned int cp = cps[i];
+		// 大写字母用物理键位 + Shift,避免部分 toolkit 把映射键位归一成小写
+		if (cp >= 'A' && cp <= 'Z' && shift_kc != 0) {
+			KeyCode lk = XKeysymToKeycode(d, (KeySym)(cp + ('a' - 'A')));
+			if (lk != 0) {
+				xtest_key(d, (unsigned int)shift_kc, True, 0);
+				XSync(d, False);
+				usleep(2000);
+				xtest_key(d, (unsigned int)lk, True, 0);
+				XSync(d, False);
+				usleep(2000);
+				xtest_key(d, (unsigned int)lk, False, 0);
+				XSync(d, False);
+				usleep(1500);
+				xtest_key(d, (unsigned int)shift_kc, False, 0);
+				XSync(d, False);
+				usleep(1500);
+				continue;
+			}
+		}
+		KeySym ks;
+		if (cp == '\n' || cp == '\r') ks = return_sym;
+		else if (cp == '\t') ks = tab_sym;
+		else if (cp < 0x20) continue;
+		else if (cp < 0x100) ks = (KeySym)cp;
+		else ks = (KeySym)(0x01000000UL + (unsigned long)cp);
+		for (int j = 0; j < per; j++) row[j] = NoSymbol;
+		row[0] = ks;
+		XChangeKeyboardMapping(d, chosen, per, row, 1);
+		XSync(d, False);
+		usleep(5000);
+		if (!xtest_key(d, (unsigned int)chosen, True, 0)) {
+			free(old); free(row); XCloseDisplay(d); return 4;
+		}
+		XSync(d, False);
+		usleep(3000);
+		if (!xtest_key(d, (unsigned int)chosen, False, 0)) {
+			free(old); free(row); XCloseDisplay(d); return 4;
+		}
+		XSync(d, False);
+		usleep(3000);
+	}
+	XChangeKeyboardMapping(d, chosen, per, old, 1);
+	XSync(d, False);
+	free(old);
+	free(row);
+	XCloseDisplay(d);
+	return 0;
+}
+
 // cb_pointer 查询当前鼠标指针位置。
 static int cb_pointer(int* outx, int* outy) {
 	Display* d = XOpenDisplay(NULL);
@@ -477,6 +575,34 @@ type WindowInfo struct {
 	PID   int
 	Title string
 	Class string
+}
+
+// TypeText 向当前聚焦的 X11 窗口注入文本(支持 Unicode,包含换行/Tab)。
+func TypeText(text string) error {
+	if text == "" {
+		return nil
+	}
+	initOnce.Do(func() { C.XInitThreads() })
+	runes := []rune(text)
+	cps := make([]C.uint, 0, len(runes))
+	for _, r := range runes {
+		cps = append(cps, C.uint(r))
+	}
+	code := int(C.cb_type_runes(&cps[0], C.int(len(cps))))
+	if code == 0 {
+		return nil
+	}
+	switch code {
+	case 1:
+		return fmt.Errorf("无法打开 X display(检查 DISPLAY 环境变量)")
+	case 2:
+		return fmt.Errorf("无法加载 libXtst(需要 libXtst.so.6)")
+	case 3:
+		return fmt.Errorf("没有可用键码(X11 keyboard mapping 异常)")
+	case 4:
+		return fmt.Errorf("注入键盘事件失败")
+	}
+	return fmt.Errorf("输入文字失败(错误码 %d)", code)
 }
 
 // ActiveWindow 查询当前前台 X11 窗口的信息。

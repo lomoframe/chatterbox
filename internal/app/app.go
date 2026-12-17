@@ -189,6 +189,10 @@ func New(cfg Config) (*App, error) {
 	if err := a.registerClickSkill(); err != nil {
 		return nil, err
 	}
+	// 文本输入:替代键盘打字(SteamVR CDP 或 X11 XTest)。
+	if err := a.registerTypeTextSkill(); err != nil {
+		return nil, err
+	}
 	// 动态组合技能:模型可创建/删除自定义宏技能(确认后持久化)。
 	dyn := dynskill.New(dynskill.Config{
 		File: cfg.CustomSkillsFile,
