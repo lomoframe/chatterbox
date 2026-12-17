@@ -72,7 +72,7 @@ func (r *Registry) Prompt() string {
 	var b strings.Builder
 	b.WriteString("可用技能(skill):按需调用。需要调用技能时,只输出一行 JSON,不要输出任何其他文字:\n")
 	b.WriteString(`{"tool":"<技能名>","arguments":{...}}` + "\n")
-	b.WriteString("普通回答时不要输出 JSON 工具调用。\n")
+	b.WriteString("普通回答时不要输出 JSON 工具调用。用户提出操作请求时必须调用对应技能,在技能返回结果前不要声称已完成。\n")
 	for _, name := range r.order {
 		d := r.defs[name]
 		b.WriteString("- ")

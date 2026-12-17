@@ -61,6 +61,7 @@ type App struct {
 	asr     *asr.Engine
 	tts     *tts.Engine
 	omni    *omni.Client
+	router  *omni.Client
 	vad     *VAD
 	log     *log.Logger
 	mic     *pipe.Mic
@@ -119,9 +120,16 @@ func New(cfg Config) (*App, error) {
 		system = defaultSystemPrompt
 	}
 
+	routerCfg := cfg.Omni
+	routerCfg.Think = false
+	routerCfg.MaxTokens = 80
+	routerCfg.Format = "json"
+	routerCfg.Options = map[string]any{"temperature": 0.0}
+
 	a := &App{
 		cfg:        cfg,
 		omni:       omni.New(cfg.Omni),
+		router:     omni.New(routerCfg),
 		vad:        NewVAD(cfg.VAD, micRate),
 		log:        log.New(os.Stderr, "chatterbox ", log.Ltime|log.Lmsgprefix),
 		system:     system,
@@ -409,16 +417,33 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		reply = r
 		a.log.Printf("确认回复:%s", reply)
 	} else {
+		t1 := time.Now()
+		// 先让模型做一次意图路由:明确的操作请求先执行技能,再让主模型根据结果回复。
+		preCall, preRaw, preOK := a.routeOperation(ctx, heard)
+		var preOut string
+		if preOK {
+			out, serr := a.skills.Run(preCall)
+			if serr != nil {
+				out = "执行失败:" + serr.Error()
+			}
+			preOut = out
+			a.log.Printf("路由技能 %s(%v): %s", preCall.Name, preCall.Args, out)
+		}
 		user := omni.Message{Role: "user", Text: heard}
 		if imgPNG != nil {
 			user.Images = [][]byte{imgPNG}
 		}
-		t1 := time.Now()
 		echoTries := 0
-		msgs := make([]omni.Message, 0, 3+len(a.history))
+		msgs := make([]omni.Message, 0, 5+len(a.history))
 		msgs = append(msgs, omni.Message{Role: "system", Text: a.systemText()})
 		msgs = append(msgs, a.history...)
 		msgs = append(msgs, user)
+		if preOK {
+			msgs = append(msgs,
+				omni.Message{Role: "assistant", Text: preRaw},
+				omni.Message{Role: "user", Text: "（技能 " + preCall.Name + " 执行结果:" + preOut + "）继续回答用户刚才的问题,不要提技能/工具/JSON。"},
+			)
+		}
 		for step := 0; step < 5; step++ {
 			rep, err := a.omni.Chat(ctx, msgs)
 			if err != nil {

@@ -127,7 +127,7 @@ func (o *Ops) Register(r *skill.Registry) error {
 		},
 		{
 			Name:        "close_app",
-			Description: "关闭一个正在运行的程序。关闭前必须由用户确认:调用本技能后把返回的确认提示转述给用户,等待用户确认,不要直接说已经关闭。",
+			Description: "关闭一个正在运行的程序。用户明确要求关闭某程序时立即调用本技能;确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
 			Params:      `{"name": "<程序名>"}`,
 			Run: func(args map[string]any) (string, error) {
 				name := argString(args, "name")
@@ -153,7 +153,7 @@ func (o *Ops) Register(r *skill.Registry) error {
 		},
 		{
 			Name:        "close_game",
-			Description: "关闭一个正在运行的 Steam 游戏。关闭前必须由用户确认:调用本技能后把返回的确认提示转述给用户,等待用户确认,不要直接说已经关闭。",
+			Description: "关闭一个正在运行的 Steam 游戏。用户明确要求关闭某游戏时立即调用本技能;确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
 			Params:      `{"name": "<游戏名>"}`,
 			Run: func(args map[string]any) (string, error) {
 				name := argString(args, "name")

@@ -32,11 +32,13 @@ const (
 
 // Config 配置客户端。
 type Config struct {
-	BaseURL   string       // 空 = DefaultBaseURL
-	Model     string       // 空 = DefaultModel
-	Think     bool         // 是否开启 thinking(默认关,回复更快)
-	MaxTokens int          // 限制回复 token 数(num_predict);0 = 不限
-	HTTP      *http.Client // 空 = 120s 超时的默认客户端
+	BaseURL   string         // 空 = DefaultBaseURL
+	Model     string         // 空 = DefaultModel
+	Think     bool           // 是否开启 thinking(默认关,回复更快)
+	MaxTokens int            // 限制回复 token 数(num_predict);0 = 不限
+	Format    string         // Ollama 输出格式(如 "json");空 = 普通文本
+	Options   map[string]any // 额外 Ollama options(如 temperature)
+	HTTP      *http.Client   // 空 = 120s 超时的默认客户端
 }
 
 // Client 是 Qwen3-Omni(Ollama)客户端。
@@ -45,6 +47,8 @@ type Client struct {
 	model     string
 	think     bool
 	maxTokens int
+	format    string
+	options   map[string]any
 	hc        *http.Client
 }
 
@@ -59,11 +63,17 @@ func New(cfg Config) *Client {
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 120 * time.Second}
 	}
+	opts := make(map[string]any, len(cfg.Options))
+	for k, v := range cfg.Options {
+		opts[k] = v
+	}
 	return &Client{
 		base:      strings.TrimRight(cfg.BaseURL, "/"),
 		model:     cfg.Model,
 		think:     cfg.Think,
 		maxTokens: cfg.MaxTokens,
+		format:    cfg.Format,
+		options:   opts,
 		hc:        cfg.HTTP,
 	}
 }
@@ -102,6 +112,7 @@ type generateRequest struct {
 	Images  []string       `json:"images,omitempty"`
 	Stream  bool           `json:"stream"`
 	Think   bool           `json:"think"`
+	Format  string         `json:"format,omitempty"`
 	Options map[string]any `json:"options,omitempty"`
 }
 
@@ -159,9 +170,15 @@ func cleanReply(s string) string {
 // Chat 发送一次非流式对话请求。
 func (c *Client) Chat(ctx context.Context, msgs []Message) (*Reply, error) {
 	prompt, images := buildPrompt(msgs)
-	req := generateRequest{Model: c.model, Prompt: prompt, Stream: false, Think: c.think}
-	if c.maxTokens > 0 {
-		req.Options = map[string]any{"num_predict": c.maxTokens}
+	req := generateRequest{Model: c.model, Prompt: prompt, Stream: false, Think: c.think, Format: c.format}
+	if c.maxTokens > 0 || len(c.options) > 0 {
+		req.Options = make(map[string]any, len(c.options)+1)
+		for k, v := range c.options {
+			req.Options[k] = v
+		}
+		if c.maxTokens > 0 {
+			req.Options["num_predict"] = c.maxTokens
+		}
 	}
 	for _, img := range images {
 		req.Images = append(req.Images, base64.StdEncoding.EncodeToString(img))
