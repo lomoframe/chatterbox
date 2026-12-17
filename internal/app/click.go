@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -17,6 +18,7 @@ import (
 	"chatterbox/internal/input"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/skill"
+	"chatterbox/internal/steamui"
 )
 
 const locatePrompt = `你是界面视觉定位器。请在这张界面截图中找到用户描述的目标元素,输出它的中心点位置。
@@ -35,7 +37,7 @@ type locateResult struct {
 func (a *App) registerClickSkill() error {
 	return a.skills.Register(skill.Def{
 		Name:        "click",
-		Description: "根据当前屏幕画面识别内容并点击指定界面元素(链接、视频、按钮、菜单、图标、游戏卡片等)。用户说“点击/点一下/点开/打开某个项目”时调用。",
+		Description: "根据当前屏幕画面识别内容并点击指定界面元素(链接、视频、按钮、菜单、图标、游戏卡片、SteamVR 库/菜单/键盘等)。用户说“点击/点一下/点开/打开某个项目”时调用。",
 		Params:      `{"target": "<要点击的内容描述,如 第一个视频、确定按钮、设置图标>"}`,
 		Run: func(args map[string]any) (string, error) {
 			target := strings.TrimSpace(fmt.Sprint(args["target"]))
@@ -148,7 +150,18 @@ func (a *App) clickTarget(ctx context.Context, target string) (string, error) {
 		a.log.Printf("X11 截屏不可用: %v", err)
 	}
 
-	// 回退:对当前 VR 眼图做视觉定位(X11 中没有的 VR 界面内容)
+	// SteamVR 原生界面:通过 Steam 客户端的 CDP 在 GamepadUI 页面里点击。
+	if a.steamUI != nil {
+		if res, serr := a.steamUI.Click(ctx, target); serr == nil {
+			a.log.Printf("点击 %q → SteamVR「%s」 overlay=%s page=%q visible=%v",
+				target, res.Label, res.OverlayKey, res.PageTitle, res.Visible)
+			return fmt.Sprintf("已点击「%s」", res.Label), nil
+		} else if !errors.Is(serr, steamui.ErrNotFound) && !errors.Is(serr, steamui.ErrNoTargets) {
+			a.log.Printf("SteamVR CDP 点击失败: %v", serr)
+		}
+	}
+
+	// 回退:对当前 VR 眼图做视觉定位;若识别到画面上的文字标签,再按标签去 SteamVR DOM 里点。
 	if len(a.lastShotPNG) == 0 {
 		return "", fmt.Errorf("当前画面上没有找到「%s」", target)
 	}
@@ -158,6 +171,15 @@ func (a *App) clickTarget(ctx context.Context, target string) (string, error) {
 	}
 	if !loc.Found {
 		return "", fmt.Errorf("当前画面上没有找到「%s」", target)
+	}
+	if a.steamUI != nil {
+		label := strings.TrimSpace(loc.Label)
+		if label != "" && !strings.EqualFold(label, target) {
+			if res, serr := a.steamUI.Click(ctx, label); serr == nil {
+				a.log.Printf("点击 %q → 视觉标签「%s」 → SteamVR「%s」 overlay=%s", target, label, res.Label, res.OverlayKey)
+				return fmt.Sprintf("已点击「%s」", res.Label), nil
+			}
+		}
 	}
 	if err := a.clickVR(loc, screen); err != nil {
 		return "", err

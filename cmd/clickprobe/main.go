@@ -27,6 +27,7 @@ import (
 
 	"chatterbox/internal/input"
 	"chatterbox/internal/omni"
+	"chatterbox/internal/steamui"
 )
 
 const locatePrompt = `你是界面视觉定位器。请在这张界面截图中找到用户描述的目标元素,输出它的中心点位置。
@@ -47,9 +48,31 @@ func main() {
 	locateTarget := flag.String("locate", "", "视觉定位目标")
 	clickTarget := flag.String("click", "", "定位并在 X11 屏幕上点击目标")
 	clickAt := flag.String("click-at", "", "直接点击 X11 坐标 x,y")
+	cdpClick := flag.String("cdp-click", "", "通过 Steam 客户端 CDP 点击 SteamVR GamepadUI 元素")
+	cdpList := flag.Bool("cdp-list", false, "列出 SteamVR GamepadUI CDP 页面")
 	maxW := flag.Int("max-width", 1280, "送模型前截图最大宽度")
 	flag.Parse()
 
+	su := steamui.New(steamui.Config{})
+	if *cdpList {
+		ts, err := su.Targets(context.Background())
+		if err != nil {
+			fatal(err)
+		}
+		for _, t := range ts {
+			fmt.Printf("%s | %s\n", t.OverlayKey, t.Title)
+		}
+		return
+	}
+	if *cdpClick != "" {
+		res, err := su.Click(context.Background(), *cdpClick)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("已点击 SteamVR「%s」 overlay=%s page=%q visible=%v score=%d\n",
+			res.Label, res.OverlayKey, res.PageTitle, res.Visible, res.Score)
+		return
+	}
 	if *shotPath != "" {
 		s, err := input.CaptureScreen()
 		if err != nil {

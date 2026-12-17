@@ -25,6 +25,7 @@ import (
 	"chatterbox/internal/ops"
 	"chatterbox/internal/pipe"
 	"chatterbox/internal/skill"
+	"chatterbox/internal/steamui"
 	"chatterbox/internal/tts"
 )
 
@@ -72,6 +73,7 @@ type App struct {
 
 	skills     *skill.Registry
 	ops        *ops.Ops
+	steamUI    *steamui.Client
 	outputLang string // 当前回复语言代码(默认 zh)
 
 	lastShotPNG          []byte // 本轮 VR 眼图(给 click 兜底定位用)
@@ -147,6 +149,7 @@ func New(cfg Config) (*App, error) {
 		outputLang: "zh",
 		skills:     skill.New(),
 		ops:        ops.New(ops.Config{}),
+		steamUI:    steamui.New(steamui.Config{}),
 	}
 	// 内置技能:切换回复语言(默认简体中文)。模型按需通过 JSON 协议调用。
 	if err := a.skills.Register(skill.Def{
