@@ -21,6 +21,7 @@ import (
 
 	"chatterbox/internal/asr"
 	"chatterbox/internal/capture"
+	"chatterbox/internal/input"
 	"chatterbox/internal/omni"
 	"chatterbox/internal/ops"
 	"chatterbox/internal/pipe"
@@ -138,6 +139,17 @@ func New(cfg Config) (*App, error) {
 	locatorCfg.Format = "json"
 	locatorCfg.Options = map[string]any{"temperature": 0.0}
 
+	opsCfg := ops.Config{
+		ForegroundWindow: func() (ops.Foreground, error) {
+			w, err := input.ActiveWindow()
+			if err != nil {
+				return ops.Foreground{}, err
+			}
+			return ops.Foreground{ID: w.ID, PID: w.PID, Title: w.Title, Class: w.Class}, nil
+		},
+		CloseWindow:  func(id uint64) error { return input.CloseWindow(id) },
+		WindowExists: func(id uint64) bool { return input.WindowExists(id) },
+	}
 	a := &App{
 		cfg:        cfg,
 		omni:       omni.New(cfg.Omni),
@@ -148,7 +160,7 @@ func New(cfg Config) (*App, error) {
 		system:     system,
 		outputLang: "zh",
 		skills:     skill.New(),
-		ops:        ops.New(ops.Config{}),
+		ops:        ops.New(opsCfg),
 		steamUI:    steamui.New(steamui.Config{}),
 	}
 	// 内置技能:切换回复语言(默认简体中文)。模型按需通过 JSON 协议调用。
@@ -241,6 +253,11 @@ func (a *App) systemText() string {
 			b.WriteString("\n当前正在运行的游戏:")
 			b.WriteString(strings.Join(names, "、"))
 			b.WriteString("(用户明确要求退出游戏时必须调用 close_game,不要只口头答应)")
+		}
+		if fg := a.ops.ForegroundLabel(); fg != "" {
+			b.WriteString("\n当前前台应用/窗口:")
+			b.WriteString(fg)
+			b.WriteString("(用户明确要求关闭应用/窗口时必须调用 close_app,不要只口头答应)")
 		}
 	}
 	if p := a.skills.Prompt(); p != "" {

@@ -249,6 +249,96 @@ static int cb_capture_foreground(unsigned char** out, int* outw, int* outh, int*
 
 static void cb_free(void* p) { free(p); }
 
+// cb_active_window_info 查询当前前台窗口的 id / pid / 标题 / WM_CLASS。
+// 返回 0 成功;1 打开 display 失败;2 没有前台窗口。
+static int cb_active_window_info(unsigned long* out_id, int* out_pid,
+		char* title, int title_sz, char* cls, int cls_sz) {
+	Display* d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	XSetErrorHandler(cb_xerr_handler);
+	Window root = DefaultRootWindow(d);
+	Window w = cb_active_window(d, root);
+	if (!w) {
+		XCloseDisplay(d);
+		return 2;
+	}
+	*out_id = (unsigned long)w;
+	*out_pid = 0;
+	if (title && title_sz > 0) title[0] = 0;
+	if (cls && cls_sz > 0) cls[0] = 0;
+
+	Atom pid_atom = XInternAtom(d, "_NET_WM_PID", True);
+	if (pid_atom != None) {
+		Atom actual = None;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = NULL;
+		if (XGetWindowProperty(d, w, pid_atom, 0, 1, False, AnyPropertyType,
+				&actual, &format, &n, &after, &data) == Success && data) {
+			if (format == 32 && n >= 1) *out_pid = (int)(*(unsigned long*)data);
+			XFree(data);
+		}
+	}
+	if (title && title_sz > 0) {
+		char* name = NULL;
+		if (XFetchName(d, w, &name) && name) {
+			snprintf(title, (size_t)title_sz, "%s", name);
+			XFree(name);
+		}
+	}
+	if (cls && cls_sz > 0) {
+		XClassHint ch;
+		memset(&ch, 0, sizeof(ch));
+		if (XGetClassHint(d, w, &ch)) {
+			if (ch.res_class) snprintf(cls, (size_t)cls_sz, "%s", ch.res_class);
+			else if (ch.res_name) snprintf(cls, (size_t)cls_sz, "%s", ch.res_name);
+			if (ch.res_name) XFree(ch.res_name);
+			if (ch.res_class) XFree(ch.res_class);
+		}
+	}
+	XCloseDisplay(d);
+	return 0;
+}
+
+// cb_close_window 给窗口发 WM_DELETE_WINDOW(标准“关闭窗口”请求)。
+static int cb_close_window(unsigned long wid) {
+	Display* d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	XSetErrorHandler(cb_xerr_handler);
+	Window w = (Window)wid;
+	XWindowAttributes attr;
+	if (!XGetWindowAttributes(d, w, &attr)) {
+		XCloseDisplay(d);
+		return 2;
+	}
+	Atom wm_protocols = XInternAtom(d, "WM_PROTOCOLS", False);
+	Atom wm_delete = XInternAtom(d, "WM_DELETE_WINDOW", False);
+	XEvent ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.xclient.type = ClientMessage;
+	ev.xclient.window = w;
+	ev.xclient.message_type = wm_protocols;
+	ev.xclient.format = 32;
+	ev.xclient.data.l[0] = (long)wm_delete;
+	ev.xclient.data.l[1] = CurrentTime;
+	Status st = XSendEvent(d, w, False, NoEventMask, &ev);
+	XFlush(d);
+	XSync(d, False);
+	XCloseDisplay(d);
+	return st ? 0 : 3;
+}
+
+// cb_window_exists 检查窗口是否还存在且可见。
+static int cb_window_exists(unsigned long wid) {
+	Display* d = XOpenDisplay(NULL);
+	if (!d) return 0;
+	XSetErrorHandler(cb_xerr_handler);
+	XWindowAttributes attr;
+	int ok = XGetWindowAttributes(d, (Window)wid, &attr) && attr.map_state == IsViewable;
+	XCloseDisplay(d);
+	return ok;
+}
+
 // cb_click 在 root window 坐标 (x,y) 移动鼠标并单击左键。
 // 返回 0 成功;1 打开 display 失败;2 libXtst 不可用;3 XTest 扩展不可用;
 // 4 注入事件失败。
@@ -379,6 +469,61 @@ func clickErr(code int) string {
 		return "注入鼠标事件失败"
 	}
 	return fmt.Sprintf("错误码 %d", code)
+}
+
+// WindowInfo 是 X11 前台窗口的信息。
+type WindowInfo struct {
+	ID    uint64
+	PID   int
+	Title string
+	Class string
+}
+
+// ActiveWindow 查询当前前台 X11 窗口的信息。
+func ActiveWindow() (WindowInfo, error) {
+	initOnce.Do(func() { C.XInitThreads() })
+	var (
+		id                 C.ulong
+		pid                C.int
+		titleBuf, classBuf [512]C.char
+	)
+	code := int(C.cb_active_window_info(&id, &pid, &titleBuf[0], C.int(len(titleBuf)), &classBuf[0], C.int(len(classBuf))))
+	if code != 0 {
+		if code == 1 {
+			return WindowInfo{}, fmt.Errorf("无法打开 X display(检查 DISPLAY 环境变量)")
+		}
+		return WindowInfo{}, fmt.Errorf("没有找到前台 X11 窗口")
+	}
+	return WindowInfo{
+		ID:    uint64(id),
+		PID:   int(pid),
+		Title: C.GoString(&titleBuf[0]),
+		Class: C.GoString(&classBuf[0]),
+	}, nil
+}
+
+// CloseWindow 给指定 X11 窗口发送 WM_DELETE_WINDOW 标准关闭请求。
+func CloseWindow(id uint64) error {
+	initOnce.Do(func() { C.XInitThreads() })
+	code := int(C.cb_close_window(C.ulong(id)))
+	if code != 0 {
+		switch code {
+		case 1:
+			return fmt.Errorf("无法打开 X display")
+		case 2:
+			return fmt.Errorf("窗口已经不存在")
+		case 3:
+			return fmt.Errorf("发送 WM_DELETE_WINDOW 失败")
+		}
+		return fmt.Errorf("关闭窗口失败(错误码 %d)", code)
+	}
+	return nil
+}
+
+// WindowExists 返回 X11 窗口是否仍然存在且可见。
+func WindowExists(id uint64) bool {
+	initOnce.Do(func() { C.XInitThreads() })
+	return C.cb_window_exists(C.ulong(id)) != 0
 }
 
 // Pointer 返回当前鼠标指针的 root window 坐标(调试/测试用)。

@@ -26,6 +26,14 @@ import (
 	"chatterbox/internal/skill"
 )
 
+// Foreground 是当前前台窗口信息(由 App 通过 X11 获取后注入)。
+type Foreground struct {
+	ID    uint64
+	PID   int
+	Title string
+	Class string
+}
+
 // Config 是操作执行器的配置(零值使用本机默认位置与命令)。
 type Config struct {
 	Home        string
@@ -37,6 +45,11 @@ type Config struct {
 	SteamBin    string   // 默认 steam
 	SearchBase  string   // 默认 https://www.baidu.com/s?wd=
 	StopWait    time.Duration
+
+	// 前台窗口与窗口关闭回调(由 App 接入 internal/input 的 X11 实现)。
+	ForegroundWindow func() (Foreground, error)
+	CloseWindow      func(id uint64) error
+	WindowExists     func(id uint64) bool
 
 	// 测试注入点:默认用 syscall.Kill(pid, 0) 与 syscall.Kill。
 	Alive func(pid int) bool
@@ -127,20 +140,68 @@ func (o *Ops) Register(r *skill.Registry) error {
 		},
 		{
 			Name:        "close_app",
-			Description: "关闭一个正在运行的程序。用户明确要求关闭某程序时立即调用本技能;确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
-			Params:      `{"name": "<程序名>"}`,
+			Description: "关闭一个正在运行的应用程序或窗口。用户说“关闭应用/关闭窗口/关掉这个窗口/关闭某个程序”时立即调用本技能;name 填程序名,不知道名字时常量填“应用”或“窗口”。确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
+			Params:      `{"name": "<程序名或 应用/窗口>"}`,
 			Run: func(args map[string]any) (string, error) {
 				name := argString(args, "name")
-				if name == "" {
-					return "", fmt.Errorf("缺少 name 参数")
+				var (
+					target  string
+					closeFn func() (string, error)
+				)
+				if isGenericAppName(name) {
+					if o.cfg.ForegroundWindow == nil {
+						return "当前没有可关闭的应用或窗口", nil
+					}
+					fg, err := o.cfg.ForegroundWindow()
+					if err != nil || fg.ID == 0 {
+						return "当前没有可关闭的应用或窗口", nil
+					}
+					curApps := o.discoverApps()
+					if app, ok := o.findAppForForeground(fg, curApps); ok {
+						if o.isSelfApp(app) {
+							return "不能关闭话痨自己", nil
+						}
+						running, _ := o.appRunning(app)
+						if !running {
+							return app.Name + " 当前没有运行", nil
+						}
+						target = app.Name
+						closeFn = func() (string, error) { return o.closeAppNow(app) }
+					} else {
+						if o.cfg.CloseWindow == nil || o.windowIsSteamVR(fg) {
+							return "当前窗口不支持关闭", nil
+						}
+						title := strings.TrimSpace(fg.Title)
+						if title == "" {
+							title = strings.TrimSpace(fg.Class)
+						}
+						if title == "" {
+							title = "当前窗口"
+						}
+						target = "窗口「" + title + "」"
+						closeFn = func() (string, error) { return o.closeWindowNow(fg, title) }
+					}
+				} else {
+					app, err := findApp(apps, name)
+					if err != nil {
+						return "", err
+					}
+					if o.isSelfApp(app) {
+						return "不能关闭话痨自己", nil
+					}
+					running, err := o.appRunning(app)
+					if err != nil {
+						return "", err
+					}
+					if !running {
+						return app.Name + " 当前没有运行", nil
+					}
+					target = app.Name
+					closeFn = func() (string, error) { return o.closeAppNow(app) }
 				}
-				app, err := findApp(apps, name)
-				if err != nil {
-					return "", err
-				}
-				label := "关闭 " + app.Name
-				o.setPending(label, func() (string, error) { return o.closeAppNow(app) })
-				return fmt.Sprintf("尚未关闭 %s。请先简短询问用户“确定要关闭 %s 吗？”,等待用户确认,不要声称已经关闭。", app.Name, app.Name), nil
+				label := "关闭 " + target
+				o.setPending(label, closeFn)
+				return fmt.Sprintf("尚未关闭 %s。请先简短询问用户“确定要关闭 %s 吗？”,等待用户确认,不要声称已经关闭。", target, target), nil
 			},
 		},
 		{
@@ -566,6 +627,194 @@ func (o *Ops) OpenApp(name string) (string, error) {
 		return "", fmt.Errorf("启动 %s 失败: %w", app.Name, err)
 	}
 	return "已打开 " + app.Name, nil
+}
+
+func isGenericAppName(name string) bool {
+	switch normName(name) {
+	case "", "应用", "程序", "应用程序", "当前应用", "当前程序", "这个应用", "这个程序",
+		"窗口", "当前窗口", "这个窗口", "前台窗口", "当前前台窗口", "当前窗口的应用",
+		"app", "application", "current app", "current application", "window", "current window", "this window":
+		return true
+	}
+	return false
+}
+
+func (o *Ops) isSelfApp(app desktopEntry) bool {
+	if app.FlatpakID != "" {
+		return false
+	}
+	p := desktopExecPath(app.Exec)
+	return p != "" && o.isSelfExec(p)
+}
+
+func (o *Ops) appRunning(app desktopEntry) (bool, error) {
+	if app.FlatpakID != "" {
+		out, err := o.runCapture(5*time.Second, o.cfg.FlatpakBin, "ps", "--columns=application")
+		if err != nil {
+			return false, fmt.Errorf("查询 flatpak 运行状态失败: %w", err)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.TrimSpace(line) == app.FlatpakID {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	execPath := desktopExecPath(app.Exec)
+	if execPath == "" {
+		return false, nil
+	}
+	return len(o.findPIDsByExec(execPath)) > 0, nil
+}
+
+// ForegroundLabel 返回当前前台应用/窗口的简短名字(供路由与 system prompt 用)。
+func (o *Ops) ForegroundLabel() string {
+	if o.cfg.ForegroundWindow == nil {
+		return ""
+	}
+	fg, err := o.cfg.ForegroundWindow()
+	if err != nil || fg.ID == 0 {
+		return ""
+	}
+	if app, ok := o.findAppForForeground(fg, o.discoverApps()); ok {
+		return app.Name
+	}
+	if t := strings.TrimSpace(fg.Title); t != "" {
+		return t
+	}
+	return strings.TrimSpace(fg.Class)
+}
+
+func (o *Ops) findAppForForeground(fg Foreground, apps []desktopEntry) (desktopEntry, bool) {
+	if fid := o.procFlatpakID(fg.PID); fid != "" {
+		for _, a := range apps {
+			if a.FlatpakID == fid {
+				return a, true
+			}
+		}
+	}
+	exe, cmd0, appimage := o.procExecInfo(fg.PID)
+	for _, a := range apps {
+		p := desktopExecPath(a.Exec)
+		if p == "" {
+			continue
+		}
+		if samePath(p, exe) || samePath(p, cmd0) || (appimage != "" && samePath(p, appimage)) {
+			return a, true
+		}
+	}
+	if cls := strings.TrimSpace(fg.Class); cls != "" {
+		q := strings.ReplaceAll(cls, "-", " ")
+		if app, err := findApp(apps, q); err == nil {
+			return app, true
+		}
+	}
+	return desktopEntry{}, false
+}
+
+func (o *Ops) procFlatpakID(pid int) string {
+	for depth := 0; depth < 5 && pid > 1; depth++ {
+		pdir := filepath.Join(o.cfg.ProcDir, strconv.Itoa(pid))
+		if b, err := os.ReadFile(filepath.Join(pdir, "environ")); err == nil {
+			for _, kv := range strings.Split(string(b), "\x00") {
+				if strings.HasPrefix(kv, "FLATPAK_ID=") {
+					return strings.TrimPrefix(kv, "FLATPAK_ID=")
+				}
+			}
+		}
+		pid = procPPID(o.cfg.ProcDir, pid)
+	}
+	return ""
+}
+
+func (o *Ops) procExecInfo(pid int) (exe, cmd0, appimage string) {
+	if pid <= 1 {
+		return "", "", ""
+	}
+	pdir := filepath.Join(o.cfg.ProcDir, strconv.Itoa(pid))
+	if link, err := os.Readlink(filepath.Join(pdir, "exe")); err == nil {
+		exe = link
+	}
+	if b, err := os.ReadFile(filepath.Join(pdir, "cmdline")); err == nil {
+		parts := strings.Split(string(b), "\x00")
+		if len(parts) > 0 {
+			cmd0 = parts[0]
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(pdir, "environ")); err == nil {
+		for _, kv := range strings.Split(string(b), "\x00") {
+			if strings.HasPrefix(kv, "APPIMAGE=") {
+				appimage = strings.TrimPrefix(kv, "APPIMAGE=")
+			}
+		}
+	}
+	return exe, cmd0, appimage
+}
+
+func procPPID(procDir string, pid int) int {
+	b, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	s := string(b)
+	i := strings.LastIndex(s, ")")
+	if i < 0 || i+1 >= len(s) {
+		return 0
+	}
+	fields := strings.Fields(s[i+1:])
+	if len(fields) < 2 {
+		return 0
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	return ppid
+}
+
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+func (o *Ops) windowIsSteamVR(fg Foreground) bool {
+	if strings.HasPrefix(strings.TrimSpace(fg.Title), "SteamVR") {
+		return true
+	}
+	if fg.PID > 1 {
+		if b, err := os.ReadFile(filepath.Join(o.cfg.ProcDir, strconv.Itoa(fg.PID), "cmdline")); err == nil {
+			cmd := string(b)
+			if strings.Contains(cmd, "steamwebhelper") || strings.Contains(cmd, "vrdashboard") || strings.Contains(cmd, "vrwebhelper") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (o *Ops) closeWindowNow(fg Foreground, title string) (string, error) {
+	if o.cfg.CloseWindow == nil {
+		return "", fmt.Errorf("当前窗口不支持关闭")
+	}
+	if err := o.cfg.CloseWindow(fg.ID); err != nil {
+		return "", fmt.Errorf("关闭窗口失败: %w", err)
+	}
+	if o.cfg.WindowExists != nil {
+		deadline := time.Now().Add(o.cfg.StopWait)
+		for time.Now().Before(deadline) {
+			if !o.cfg.WindowExists(fg.ID) {
+				return "已关闭窗口「" + title + "」", nil
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return "", fmt.Errorf("窗口「%s」没有响应关闭请求", title)
+	}
+	return "已关闭窗口「" + title + "」", nil
 }
 
 func (o *Ops) closeAppNow(app desktopEntry) (string, error) {

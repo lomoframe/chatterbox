@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 
+	"chatterbox/internal/input"
 	"chatterbox/internal/ops"
 	"chatterbox/internal/skill"
 )
@@ -26,7 +27,17 @@ func main() {
 	yes := flag.Bool("yes", false, "关闭类操作直接确认执行")
 	flag.Parse()
 
-	o := ops.New(ops.Config{})
+	o := ops.New(ops.Config{
+		ForegroundWindow: func() (ops.Foreground, error) {
+			w, err := input.ActiveWindow()
+			if err != nil {
+				return ops.Foreground{}, err
+			}
+			return ops.Foreground{ID: w.ID, PID: w.PID, Title: w.Title, Class: w.Class}, nil
+		},
+		CloseWindow:  func(id uint64) error { return input.CloseWindow(id) },
+		WindowExists: func(id uint64) bool { return input.WindowExists(id) },
+	})
 	r := skill.New()
 	if err := o.Register(r); err != nil {
 		fatal(err)

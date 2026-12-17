@@ -158,13 +158,57 @@ func TestOpenAppAndCloseConfirm(t *testing.T) {
 		t.Errorf("flatpak 调用日志不符合预期: %s", mustRead(t, flatpakLog))
 	}
 
-	// 未运行时只报告状态
+	// 未运行时直接报告状态,不建立待确认操作
 	writeTestFile(t, filepath.Join(root, "ps.txt"), "", 0o644)
-	if _, err := r.Run(skill.Call{Name: "close_app", Args: map[string]any{"name": "Telegram"}}); err != nil {
-		t.Fatalf("close_app Telegram: %v", err)
+	if out, err := r.Run(skill.Call{Name: "close_app", Args: map[string]any{"name": "Telegram"}}); err != nil || out != "Telegram 当前没有运行" {
+		t.Fatalf("未运行 close_app = %q, %v", out, err)
 	}
-	if got, err := o.ConfirmPending(); err != nil || got != "Telegram 当前没有运行" {
-		t.Fatalf("未运行 ConfirmPending = %q, %v", got, err)
+	if o.PendingLabel() != "" {
+		t.Errorf("未运行不应挂起确认: %q", o.PendingLabel())
+	}
+
+	// 通用“关闭应用”:按前台窗口 PID 的 FLATPAK_ID 匹配到 Chrome
+	writeTestFile(t, filepath.Join(root, "ps.txt"), "com.google.Chrome\n", 0o644)
+	writeTestFile(t, filepath.Join(root, "proc", "555", "environ"), "FLATPAK_ID=com.google.Chrome\x00", 0o644)
+	o.cfg.ForegroundWindow = func() (Foreground, error) {
+		return Foreground{ID: 0x100, PID: 555, Title: "Example Domain - Google Chrome", Class: "Google-chrome"}, nil
+	}
+	out, err = r.Run(skill.Call{Name: "close_app", Args: map[string]any{"name": "应用"}})
+	if err != nil || !strings.Contains(out, "尚未关闭 Google Chrome") {
+		t.Fatalf("close_app(应用) = %q, %v", out, err)
+	}
+	if got := o.PendingLabel(); got != "关闭 Google Chrome" {
+		t.Errorf("通用应用 PendingLabel = %q", got)
+	}
+	if got, err := o.ConfirmPending(); err != nil || got != "已关闭 Google Chrome" {
+		t.Fatalf("通用应用 ConfirmPending = %q, %v", got, err)
+	}
+
+	// 通用“关闭窗口”:无法匹配已安装程序时发 WM_DELETE_WINDOW 回调
+	writeTestFile(t, filepath.Join(root, "proc", "777", "cmdline"), "/tmp/unknown-app\x00", 0o644)
+	o.cfg.ForegroundWindow = func() (Foreground, error) {
+		return Foreground{ID: 0x200, PID: 777, Title: "测试窗口", Class: "UnknownApp"}, nil
+	}
+	var closedID uint64
+	o.cfg.CloseWindow = func(id uint64) error { closedID = id; return nil }
+	o.cfg.WindowExists = func(id uint64) bool { return closedID != id }
+	out, err = r.Run(skill.Call{Name: "close_app", Args: map[string]any{"name": "窗口"}})
+	if err != nil || !strings.Contains(out, "尚未关闭 窗口「测试窗口」") {
+		t.Fatalf("close_app(窗口) = %q, %v", out, err)
+	}
+	if got, err := o.ConfirmPending(); err != nil || got != "已关闭窗口「测试窗口」" {
+		t.Fatalf("通用窗口 ConfirmPending = %q, %v", got, err)
+	}
+	if closedID != 0x200 {
+		t.Errorf("CloseWindow id = %#x,期望 0x200", closedID)
+	}
+
+	// SteamVR 自身窗口不应被误关
+	o.cfg.ForegroundWindow = func() (Foreground, error) {
+		return Foreground{ID: 0x300, PID: 888, Title: "SteamVR", Class: "SteamVR"}, nil
+	}
+	if out, err := r.Run(skill.Call{Name: "close_app", Args: map[string]any{"name": "窗口"}}); err != nil || out != "当前窗口不支持关闭" {
+		t.Fatalf("SteamVR 窗口关闭应拒绝: %q, %v", out, err)
 	}
 }
 
