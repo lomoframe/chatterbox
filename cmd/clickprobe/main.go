@@ -52,6 +52,8 @@ func main() {
 	cdpList := flag.Bool("cdp-list", false, "列出 SteamVR GamepadUI CDP 页面")
 	typeText := flag.String("type", "", "通过 XTest 向当前聚焦 X11 窗口输入文字(也支持中文)")
 	enter := flag.Bool("enter", false, "与 -type 配合:输入后按回车")
+	cdpType := flag.String("cdp-type", "", "通过 Steam 客户端 CDP 向当前聚焦 SteamVR 输入框输入文字")
+	cdpSubmit := flag.Bool("cdp-submit", false, "与 -cdp-type 配合:输入后按回车")
 	maxW := flag.Int("max-width", 1280, "送模型前截图最大宽度")
 	flag.Parse()
 
@@ -65,6 +67,15 @@ func main() {
 			}
 		}
 		fmt.Printf("已输入 %q\n", *typeText)
+		return
+	}
+	if *cdpType != "" {
+		res, err := steamui.New(steamui.Config{}).TypeText(context.Background(), *cdpType, *cdpSubmit)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("已通过 CDP 输入 %q: overlay=%s tag=%s label=%q visible=%v\n",
+			*cdpType, res.OverlayKey, res.Tag, res.Label, res.Visible)
 		return
 	}
 

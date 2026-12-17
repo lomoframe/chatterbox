@@ -451,17 +451,17 @@ static int cb_type_runes(const unsigned int* cps, int n) {
 		row[0] = ks;
 		XChangeKeyboardMapping(d, chosen, per, row, 1);
 		XSync(d, False);
-		usleep(5000);
+		usleep(30000);
 		if (!xtest_key(d, (unsigned int)chosen, True, 0)) {
 			free(old); free(row); XCloseDisplay(d); return 4;
 		}
 		XSync(d, False);
-		usleep(3000);
+		usleep(5000);
 		if (!xtest_key(d, (unsigned int)chosen, False, 0)) {
 			free(old); free(row); XCloseDisplay(d); return 4;
 		}
 		XSync(d, False);
-		usleep(3000);
+		usleep(8000);
 	}
 	XChangeKeyboardMapping(d, chosen, per, old, 1);
 	XSync(d, False);

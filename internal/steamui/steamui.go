@@ -331,7 +331,7 @@ func (c *Client) TypeText(ctx context.Context, text string, submit bool) (TypeRe
 			lastErr = err
 			continue
 		}
-		if !fr.Found {
+		if !fr.Found || !fr.Visible {
 			continue
 		}
 		score := 10
