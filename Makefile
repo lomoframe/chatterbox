@@ -16,7 +16,7 @@ SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 FRAME_HOST ?= frame
 FRAME_DIR  ?= Games/chatterbox
 
-.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 asrprobe asrprobe-arm64 opsprobe opsprobe-arm64 speechbench speechbench-arm64 asr-weights spv clean
+.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 asrprobe asrprobe-arm64 opsprobe opsprobe-arm64 clickprobe clickprobe-arm64 speechbench speechbench-arm64 asr-weights spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -95,6 +95,15 @@ opsprobe:
 
 opsprobe-arm64:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/opsprobe-frame ./cmd/opsprobe
+
+# 验证通用界面点击:X11 截图 / qwen4 视觉定位 / XTest 点击(依赖 X11/cgo)
+clickprobe:
+	go build -o bin/clickprobe ./cmd/clickprobe
+
+clickprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
+		./scripts/frame-env.sh $(SYS_ARM64) \
+		go build -o bin/clickprobe-frame ./cmd/clickprobe
 
 # go-speech 四种引擎性能对比(Paraformer/Whisper、MeloTTS/Piper)
 speechbench:

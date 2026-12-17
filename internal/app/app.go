@@ -62,6 +62,7 @@ type App struct {
 	tts     *tts.Engine
 	omni    *omni.Client
 	router  *omni.Client
+	locator *omni.Client
 	vad     *VAD
 	log     *log.Logger
 	mic     *pipe.Mic
@@ -72,6 +73,9 @@ type App struct {
 	skills     *skill.Registry
 	ops        *ops.Ops
 	outputLang string // 当前回复语言代码(默认 zh)
+
+	lastShotPNG          []byte // 本轮 VR 眼图(给 click 兜底定位用)
+	lastShotW, lastShotH int
 }
 
 // New 构造 App:加载 TTS 模型、初始化 omni 客户端与取画面(可选)。
@@ -126,10 +130,17 @@ func New(cfg Config) (*App, error) {
 	routerCfg.Format = "json"
 	routerCfg.Options = map[string]any{"temperature": 0.0}
 
+	locatorCfg := cfg.Omni
+	locatorCfg.Think = false
+	locatorCfg.MaxTokens = 120
+	locatorCfg.Format = "json"
+	locatorCfg.Options = map[string]any{"temperature": 0.0}
+
 	a := &App{
 		cfg:        cfg,
 		omni:       omni.New(cfg.Omni),
 		router:     omni.New(routerCfg),
+		locator:    omni.New(locatorCfg),
 		vad:        NewVAD(cfg.VAD, micRate),
 		log:        log.New(os.Stderr, "chatterbox ", log.Ltime|log.Lmsgprefix),
 		system:     system,
@@ -155,6 +166,10 @@ func New(cfg Config) (*App, error) {
 	}
 	// 操作类技能:打开/关闭程序、启动/关闭 Steam 游戏、Chrome 打开网址/搜索。
 	if err := a.ops.Register(a.skills); err != nil {
+		return nil, err
+	}
+	// 通用界面点击:截图 → 视觉定位 → 鼠标点击。
+	if err := a.registerClickSkill(); err != nil {
 		return nil, err
 	}
 	var err error
@@ -353,6 +368,7 @@ func (a *App) handlePending(ctx context.Context, heard string) (string, bool) {
 // handleUtterance 处理一句完整语音:ASR ∥ 抓画面 → 对话 → 分句流式 TTS+播放。
 func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	tStart := time.Now()
+	a.lastShotPNG = nil
 
 	// 0) 并行:一边 ASR 一边抓当前画面(PNG)
 	type grabResult struct {
@@ -403,6 +419,8 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 			a.log.Printf("取画面/编码失败(本次无图继续): %v", gr.err)
 		} else {
 			imgPNG = gr.png
+			a.lastShotPNG = imgPNG
+			a.lastShotW, a.lastShotH = gr.w, gr.h
 			a.log.Printf("画面 %dx%d → PNG %d 字节(%s,与 ASR 并行)",
 				gr.w, gr.h, len(imgPNG), gr.took.Round(time.Millisecond))
 		}
