@@ -16,7 +16,7 @@ SYS_ARM64 ?= $(HOME)/.local/aarch64-sysroot
 FRAME_HOST ?= frame
 FRAME_DIR  ?= Games/chatterbox
 
-.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 asrprobe asrprobe-arm64 asr-weights spv clean
+.PHONY: build frame deploy grab kmsprobe captureprobe captureprobe-arm64 omniprobe pipprobe pipprobe-arm64 ttsprobe ttsprobe-arm64 asrprobe asrprobe-arm64 opsprobe opsprobe-arm64 speechbench speechbench-arm64 asr-weights spv clean
 
 build:
 	go build -o $(BIN) ./cmd/chatterbox
@@ -88,6 +88,20 @@ asrprobe-arm64:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(CC_ARM64) \
 		./scripts/frame-env.sh $(SYS_ARM64) \
 		go build -o bin/asrprobe-frame ./cmd/asrprobe
+
+# 验证操作类技能:列出已安装程序/游戏,打开关闭程序/游戏,Chrome 打开网址/搜索
+opsprobe:
+	go build -o bin/opsprobe ./cmd/opsprobe
+
+opsprobe-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/opsprobe-frame ./cmd/opsprobe
+
+# go-speech 四种引擎性能对比(Paraformer/Whisper、MeloTTS/Piper)
+speechbench:
+	go build -o bin/speechbench ./cmd/speechbench
+
+speechbench-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/speechbench-frame ./cmd/speechbench
 
 # 把 ~/.local/share/chatterbox/paraformer_weights 同步到 Frame(HF/ModelScope:
 # getcharzp/go-speech 的 paraformer_weights:model.int8.onnx / tokens.txt / am.mvn,

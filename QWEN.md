@@ -43,6 +43,7 @@
 - **本地 TTS(已定,2026-12-17)**:参考 GetcharZp/go-speech 的 MeloTTS 引擎(Go + ONNX,onnxruntime 由 purego 运行时加载、无需 cgo,支持中英混合)。已实现 `internal/tts` + `cmd/ttsprobe`。部署:`~/.local/lib/chatterbox/onnxruntime_arm64.so`(须 ORT 1.23.x——HF 仓里那份 arm64 是 1.22 不兼容,用 onnxruntime 官方 release v1.23.2 linux-aarch64)、`~/.local/share/chatterbox/melo_weights/`(model.onnx / tokens.txt / lexicon.txt,HF getcharzp/go-speech)。实测:主机 RTF 0.16(加载 1.1s);Frame 加载 ~2s、RTF≈0.7(合成 2.9s 语音约 2s);播放走 `internal/pipe`。
 - 回复复读防护(app 层):对话结果去掉“用户原话”前缀、纯复读换更严提示重试一次,避免进 history 滚雪球。
 - **技能(skill)机制(2026-12-17)**:`internal/skill` 注册表 + 提示词约定的工具调用(模型模板缺失,用不了原生 tool_calls:在 system prompt 写技能说明,模型需要时只输出一行 `{"tool":"<名>","arguments":{...}}`,app 解析执行后把结果回给模型继续生成最终回复,`Parse` 容忍模型在 JSON 前后漏出文字)。内置技能 `set_language`:切换回复输出语言(默认简体中文,zh/en/ja/ko;语音说“以后用英文回答”即可切换,后续轮次持续生效)。
+- **操作类技能(2026-12-17)**:`internal/ops` 注册 `open_app` / `close_app` / `open_game` / `close_game` / `open_url` / `search_web`(程序/游戏名列表在启动时从已安装 .desktop 与 Steam appmanifest 发现并写进技能说明)。实现:程序用 `gio launch <desktop>` 启动、flatpak 程序用 `flatpak ps/kill` 关闭、本地程序按 `/proc` 精确可执行路径找进程关闭;Steam 游戏用 `steam steam://rungameid/<appid>` 启动,按进程环境变量 `SteamAppId`/`SteamGameId` 找游戏进程关闭;Chrome 走 flatpak desktop 条目,`gio launch <chrome.desktop> <url>` 打开网址,`search_web` 走百度(`https://www.baidu.com/s?wd=`,可配)。**打开直接执行;关闭类先挂起,模型复述确认问题,下一轮 App 用关键词判断用户确认/取消后才执行**,待确认时其它语句会取消挂起。只从本机 desktop/manifest 解析目标,不把模型文本拼进 shell。验证工具 `cmd/opsprobe`(`-list`, `-do open-app|close-app|open-game|close-game|open-url|search -arg ... [-yes]`);已在 Frame 真机验证 Chrome 打开/搜索/关闭与游戏空闲关闭路径。
 
 ## MVP 范围(v0.1)
 
@@ -52,7 +53,7 @@
 2. **语音闭环**:麦克风常开采集 → VAD → 本地 Paraformer(ASR)→ 内网 qwen4 对话 → 本地 MeloTTS → 播放;
 3. **画面理解**:自行实现的面板捕获组件取当前 VR 画面 → 降采样 → 送内网 qwen4(带画面帧+上下文),支持"看着画面聊"。
 
-**不包含(Phase 2+):** 操作权限(文字输入注入、游戏启停、窗口调整)及权限分级模型;barge-in 打断、唤醒词等体验增强(MVP 后评估)。
+**不包含(Phase 2+):** 文字输入注入、窗口大小位置调整及完整权限分级模型(基础的程序/游戏启停与 Chrome 网址/搜索已由操作类技能实现);barge-in 打断、唤醒词等体验增强(MVP 后评估)。
 
 ## 架构草案
 
@@ -63,7 +64,7 @@
 │  ├─ 画面采集: KMS scanout → dmabuf → 降采样 → 内网          │
 │  │    └─ 特权 helper(独立小组件,CAP_SYS_ADMIN)           │
 │  ├─ 语音 I/O: PipeWire 麦克风采集 + VAD ⇄ TTS 播放          │
-│  └─ (Phase 2) 操作执行器: 权限检查 → 执行 → 回报            │
+│  └─ 操作执行器(internal/ops): 程序/游戏启停、Chrome 网址/搜索 │
 └────────────┬────────────────────────────────────────────────┘
              │ 内网 (WiFi/LAN)
             ▼

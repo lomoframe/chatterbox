@@ -22,6 +22,7 @@ import (
 	"chatterbox/internal/asr"
 	"chatterbox/internal/capture"
 	"chatterbox/internal/omni"
+	"chatterbox/internal/ops"
 	"chatterbox/internal/pipe"
 	"chatterbox/internal/skill"
 	"chatterbox/internal/tts"
@@ -68,6 +69,7 @@ type App struct {
 	system  string
 
 	skills     *skill.Registry
+	ops        *ops.Ops
 	outputLang string // 当前回复语言代码(默认 zh)
 }
 
@@ -125,6 +127,7 @@ func New(cfg Config) (*App, error) {
 		system:     system,
 		outputLang: "zh",
 		skills:     skill.New(),
+		ops:        ops.New(ops.Config{}),
 	}
 	// 内置技能:切换回复语言(默认简体中文)。模型按需通过 JSON 协议调用。
 	if err := a.skills.Register(skill.Def{
@@ -140,6 +143,10 @@ func New(cfg Config) (*App, error) {
 			return "已把回复语言切换为" + langName(lang), nil
 		},
 	}); err != nil {
+		return nil, err
+	}
+	// 操作类技能:打开/关闭程序、启动/关闭 Steam 游戏、Chrome 打开网址/搜索。
+	if err := a.ops.Register(a.skills); err != nil {
 		return nil, err
 	}
 	var err error
@@ -299,6 +306,36 @@ func (a *App) drainMic() {
 	a.vad.Reset()
 }
 
+// handlePending 处理上一轮挂起的关闭确认:用户确认则执行,取消则放弃,
+// 未明确表态则取消并继续正常对话。
+func (a *App) handlePending(heard string) (string, bool) {
+	if a.ops == nil {
+		return "", false
+	}
+	label := a.ops.PendingLabel()
+	if label == "" {
+		return "", false
+	}
+	switch a.ops.ClassifyConfirmation(heard) {
+	case ops.ConfirmYes:
+		out, err := a.ops.ConfirmPending()
+		if err != nil {
+			a.log.Printf("确认执行 %s 失败: %v", label, err)
+			return "抱歉," + label + "失败:" + err.Error(), true
+		}
+		a.log.Printf("确认执行 %s: %s", label, out)
+		return out, true
+	case ops.ConfirmNo:
+		a.ops.CancelPending()
+		a.log.Printf("取消 %s", label)
+		return "好的,已取消" + label + "。", true
+	default:
+		a.ops.CancelPending()
+		a.log.Printf("用户未确认,%s 已取消", label)
+		return "", false
+	}
+}
+
 // handleUtterance 处理一句完整语音:ASR ∥ 抓画面 → 对话 → 分句流式 TTS+播放。
 func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 	tStart := time.Now()
@@ -357,57 +394,63 @@ func (a *App) handleUtterance(ctx context.Context, pcm16k []byte) error {
 		}
 	}
 
-	// 3) 对话:system + 历史 + 本轮(用户文本 + 画面图)
+	// 3) 对话:先处理上一轮关闭操作的语音确认;否则走
+	//    system + 历史 + 本轮(用户文本 + 画面图)
 	//    - 模型输出技能调用(JSON)时执行技能,把结果回给模型继续生成最终回复
 	//    - 模型偶发会复述用户原话(纯复读或“原话+回答”),纯复读时换更严提示重试一次
-	user := omni.Message{Role: "user", Text: heard}
-	if imgPNG != nil {
-		user.Images = [][]byte{imgPNG}
-	}
-	t1 := time.Now()
 	var reply string
-	echoTries := 0
-	msgs := make([]omni.Message, 0, 3+len(a.history))
-	msgs = append(msgs, omni.Message{Role: "system", Text: a.systemText()})
-	msgs = append(msgs, a.history...)
-	msgs = append(msgs, user)
-	for step := 0; step < 5; step++ {
-		rep, err := a.omni.Chat(ctx, msgs)
-		if err != nil {
-			return fmt.Errorf("对话: %w", err)
+	if r, done := a.handlePending(heard); done {
+		reply = r
+		a.log.Printf("确认回复:%s", reply)
+	} else {
+		user := omni.Message{Role: "user", Text: heard}
+		if imgPNG != nil {
+			user.Images = [][]byte{imgPNG}
 		}
-		raw := strings.TrimSpace(rep.Text)
-		if call, ok := a.skills.Parse(raw); ok {
-			out, serr := a.skills.Run(call)
-			if serr != nil {
-				out = "执行失败:" + serr.Error()
+		t1 := time.Now()
+		echoTries := 0
+		msgs := make([]omni.Message, 0, 3+len(a.history))
+		msgs = append(msgs, omni.Message{Role: "system", Text: a.systemText()})
+		msgs = append(msgs, a.history...)
+		msgs = append(msgs, user)
+		for step := 0; step < 5; step++ {
+			rep, err := a.omni.Chat(ctx, msgs)
+			if err != nil {
+				return fmt.Errorf("对话: %w", err)
 			}
-			a.log.Printf("技能 %s(%v): %s", call.Name, call.Args, out)
-			msgs[0] = omni.Message{Role: "system", Text: a.systemText()}
-			msgs = append(msgs,
-				omni.Message{Role: "assistant", Text: raw},
-				omni.Message{Role: "user", Text: "（技能 " + call.Name + " 执行结果:" + out + "）继续回答用户刚才的问题,不要提技能/工具/JSON。"},
-			)
-			continue
-		}
-		clean, echoed := filterEcho(heard, raw)
-		if echoed {
-			a.log.Printf("回复复读了用户的话(第 %d 次):%q", echoTries+1, raw)
-			echoTries++
-			if clean == "" && echoTries < 2 {
-				msgs[0] = omni.Message{Role: "system", Text: a.systemText() + "\n重要:不要复述用户的原话,直接回答用户的问题。"}
+			raw := strings.TrimSpace(rep.Text)
+			if call, ok := a.skills.Parse(raw); ok {
+				out, serr := a.skills.Run(call)
+				if serr != nil {
+					out = "执行失败:" + serr.Error()
+				}
+				a.log.Printf("技能 %s(%v): %s", call.Name, call.Args, out)
+				msgs[0] = omni.Message{Role: "system", Text: a.systemText()}
+				msgs = append(msgs,
+					omni.Message{Role: "assistant", Text: raw},
+					omni.Message{Role: "user", Text: "（技能 " + call.Name + " 执行结果:" + out + "）继续回答用户刚才的问题,不要提技能/工具/JSON。"},
+				)
 				continue
 			}
-			reply = clean
+			clean, echoed := filterEcho(heard, raw)
+			if echoed {
+				a.log.Printf("回复复读了用户的话(第 %d 次):%q", echoTries+1, raw)
+				echoTries++
+				if clean == "" && echoTries < 2 {
+					msgs[0] = omni.Message{Role: "system", Text: a.systemText() + "\n重要:不要复述用户的原话,直接回答用户的问题。"}
+					continue
+				}
+				reply = clean
+				break
+			}
+			reply = raw
 			break
 		}
-		reply = raw
-		break
-	}
-	a.log.Printf("回复(%s):%s", time.Since(t1).Round(time.Millisecond), reply)
-	if reply == "" {
-		a.log.Printf("回复始终是复读或被技能占用,本轮跳过")
-		return nil
+		a.log.Printf("回复(%s):%s", time.Since(t1).Round(time.Millisecond), reply)
+		if reply == "" {
+			a.log.Printf("回复始终是复读或被技能占用,本轮跳过")
+			return nil
+		}
 	}
 	a.emit("reply", reply)
 	// 记入历史(纯文本;超出条数丢最旧的)
