@@ -181,6 +181,20 @@ func overlayKey(rawURL string) string {
 	return u.Query().Get("vrOverlayKey")
 }
 
+// Eval 在指定 overlayKey 的页面执行 JS 表达式并返回结果(调试/状态查询用)。
+func (c *Client) Eval(ctx context.Context, overlayKey, expr string) (string, error) {
+	targets, err := c.Targets(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, t := range targets {
+		if t.OverlayKey == overlayKey {
+			return c.eval(ctx, t.WebSocketURL, expr)
+		}
+	}
+	return "", fmt.Errorf("没有找到 overlay %q", overlayKey)
+}
+
 // Click 在所有 SteamVR GamepadUI 页面里查找与 target 匹配的可点击元素并点击。
 func (c *Client) Click(ctx context.Context, target string) (Result, error) {
 	target = strings.TrimSpace(target)
