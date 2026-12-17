@@ -232,6 +232,17 @@ func (a *App) systemText() string {
 	b.WriteString(a.system)
 	b.WriteString("\n当前回复语言:")
 	b.WriteString(langName(a.outputLang))
+	if a.ops != nil {
+		if runs := a.ops.RunningGames(); len(runs) > 0 {
+			names := make([]string, 0, len(runs))
+			for _, g := range runs {
+				names = append(names, g.Name)
+			}
+			b.WriteString("\n当前正在运行的游戏:")
+			b.WriteString(strings.Join(names, "、"))
+			b.WriteString("(用户明确要求退出游戏时必须调用 close_game,不要只口头答应)")
+		}
+	}
 	if p := a.skills.Prompt(); p != "" {
 		b.WriteString("\n\n")
 		b.WriteString(p)

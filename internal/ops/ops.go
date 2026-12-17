@@ -153,16 +153,33 @@ func (o *Ops) Register(r *skill.Registry) error {
 		},
 		{
 			Name:        "close_game",
-			Description: "关闭一个正在运行的 Steam 游戏。用户明确要求关闭某游戏时立即调用本技能;确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
-			Params:      `{"name": "<游戏名>"}`,
+			Description: "关闭/退出一个正在运行的 Steam 游戏。用户说“关闭游戏/退出游戏/退出某个游戏”时立即调用本技能;name 填当前运行的游戏名,不知道名字时常量填“游戏”。确认流程由本技能返回的结果决定,不要自己先询问确认或直接说已关闭。",
+			Params:      `{"name": "<游戏名或 游戏>"}`,
 			Run: func(args map[string]any) (string, error) {
 				name := argString(args, "name")
-				if name == "" {
-					return "", fmt.Errorf("缺少 name 参数")
-				}
-				g, err := findGame(games, name)
-				if err != nil {
-					return "", err
+				var g game
+				if name == "" || isGenericGameName(name) {
+					runs := o.RunningGames()
+					if len(runs) == 0 {
+						return "当前没有正在运行的游戏", nil
+					}
+					if len(runs) > 1 {
+						names := make([]string, 0, len(runs))
+						for _, rg := range runs {
+							names = append(names, rg.Name)
+						}
+						return "", fmt.Errorf("当前有多个游戏在运行: %s,请说清楚要退出哪一个", strings.Join(names, "、"))
+					}
+					g = runs[0]
+				} else {
+					var err error
+					g, err = findGame(games, name)
+					if err != nil {
+						return "", err
+					}
+					if len(o.gamePIDs(g.ID)) == 0 {
+						return "游戏「" + g.Name + "」当前没有运行", nil
+					}
 				}
 				label := "关闭游戏 " + g.Name
 				o.setPending(label, func() (string, error) { return o.closeGameNow(g) })
@@ -864,6 +881,61 @@ func (o *Ops) closeGameNow(g game) (string, error) {
 		return "", fmt.Errorf("关闭游戏 %s 失败: %w", g.Name, err)
 	}
 	return "已关闭游戏「" + g.Name + "」", nil
+}
+
+func isGenericGameName(name string) bool {
+	switch normName(name) {
+	case "游戏", "当前游戏", "这个游戏", "当前运行的游戏", "正在运行的游戏", "运行中的游戏",
+		"current game", "the game", "this game", "game":
+		return true
+	}
+	return false
+}
+
+// RunningGames 返回当前正在运行的已安装游戏(按 SteamAppId/SteamGameId 环境变量匹配)。
+func (o *Ops) RunningGames() []game {
+	ids := o.runningAppIDs()
+	if len(ids) == 0 {
+		return nil
+	}
+	var out []game
+	for _, g := range o.discoverGames() {
+		if ids[g.ID] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func (o *Ops) runningAppIDs() map[string]bool {
+	ids := map[string]bool{}
+	items, err := os.ReadDir(o.cfg.ProcDir)
+	if err != nil {
+		return ids
+	}
+	for _, it := range items {
+		pid, err := strconv.Atoi(it.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(o.cfg.ProcDir, it.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		for _, kv := range strings.Split(string(b), "\x00") {
+			switch {
+			case strings.HasPrefix(kv, "SteamAppId="):
+				if id := strings.TrimPrefix(kv, "SteamAppId="); id != "" {
+					ids[id] = true
+				}
+			case strings.HasPrefix(kv, "SteamGameId="):
+				if id := strings.TrimPrefix(kv, "SteamGameId="); id != "" {
+					ids[id] = true
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // gamePIDs 找环境变量里带 SteamAppId/SteamGameId=<id> 的游戏进程。

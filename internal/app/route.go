@@ -10,8 +10,9 @@ import (
 	"chatterbox/internal/skill"
 )
 
-const routeInstruction = `你只做操作意图路由:判断用户这句话是否明确要求立即执行上述某个技能(打开/关闭程序、启动/关闭游戏、打开网址、搜索、点击界面元素等)。
+const routeInstruction = `你只做操作意图路由:判断用户这句话是否明确要求立即执行上述某个技能(打开/关闭程序、启动/关闭游戏、退出游戏、打开网址、搜索、点击界面元素等)。
 如果是,只输出对应的一行技能调用 JSON;如果只是普通聊天、提问、问怎么做、或表达愿望而不是命令,只输出 {"tool":""}。
+注意:“退出游戏/关闭游戏/退出当前游戏/把游戏关了/不玩了退出”等明确要求退出正在运行的游戏时,必须调用 close_game,不要当成普通聊天。
 不要解释,不要复述用户的话。`
 
 // routeOperation 用模型判断用户是否明确要求执行操作类技能,返回技能调用与模型原始 JSON。
@@ -29,6 +30,17 @@ func (a *App) routeOperation(ctx context.Context, heard string) (skill.Call, str
 	prompt := a.skills.Prompt()
 	if prompt == "" {
 		return skill.Call{}, "", false
+	}
+	if a.ops != nil {
+		if runs := a.ops.RunningGames(); len(runs) > 0 {
+			names := make([]string, 0, len(runs))
+			for _, g := range runs {
+				names = append(names, g.Name)
+			}
+			prompt += "\n当前正在运行的游戏:" + strings.Join(names, "、") + "。用户只说“退出游戏/关闭游戏”时,close_game 的 name 用当前正在运行的游戏名。"
+		} else {
+			prompt += "\n当前没有正在运行的游戏。"
+		}
 	}
 	prompt += "\n" + routeInstruction
 	rep, err := rc.Chat(ctx, []omni.Message{

@@ -309,11 +309,28 @@ func TestGamesOpenClose(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if _, err := r.Run(skill.Call{Name: "close_game", Args: map[string]any{"name": "Beat Saber"}}); err != nil {
-		t.Fatalf("close_game 再跑: %v", err)
+	// 只剩“越过山丘”在运行时,通用名字“游戏”应自动选中它
+	out, err = r.Run(skill.Call{Name: "close_game", Args: map[string]any{"name": "游戏"}})
+	if err != nil || !strings.Contains(out, "尚未关闭游戏 越过山丘 over the hill") {
+		t.Fatalf("close_game(游戏) = %q, %v", out, err)
 	}
-	if got, err := o.ConfirmPending(); err != nil || got != "游戏「Beat Saber」当前没有运行" {
-		t.Fatalf("未运行游戏 = %q, %v", got, err)
+	if got, err := o.ConfirmPending(); err != nil || got != "已关闭游戏「越过山丘 over the hill」" {
+		t.Fatalf("通用 close_game ConfirmPending = %q, %v", got, err)
+	}
+	mu.Lock()
+	if len(killed[222]) == 0 || killed[222][0] != syscall.SIGTERM {
+		t.Errorf("通用关闭未向游戏进程 222 发送 SIGTERM: %v", killed[222])
+	}
+	mu.Unlock()
+
+	if out, err := r.Run(skill.Call{Name: "close_game", Args: map[string]any{"name": "游戏"}}); err != nil || out != "当前没有正在运行的游戏" {
+		t.Fatalf("没有游戏运行时 close_game(游戏) = %q, %v", out, err)
+	}
+	if out, err := r.Run(skill.Call{Name: "close_game", Args: map[string]any{"name": "Beat Saber"}}); err != nil || out != "游戏「Beat Saber」当前没有运行" {
+		t.Fatalf("未运行游戏 close_game = %q, %v", out, err)
+	}
+	if o.PendingLabel() != "" {
+		t.Errorf("不应留下挂起操作: %q", o.PendingLabel())
 	}
 }
 
